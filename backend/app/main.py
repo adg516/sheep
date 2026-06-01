@@ -473,13 +473,20 @@ def import_mcq_jsonl(payload: ImportJsonlPayload, session: Session = Depends(get
 @app.post("/api/quiz/review", dependencies=api_auth)
 def quiz_review(payload: dict, session: Session = Depends(get_session)):
     question = session.get(Question, payload["question_id"])
-    grading = get_llm().grade(payload.get("user_answer", ""), question.correct_answer)
+    supplied_correct = payload.get("is_correct")
+    if supplied_correct is None:
+        grading = get_llm().grade(payload.get("user_answer", ""), question.correct_answer)
+    else:
+        grading = {
+            "is_correct": bool(supplied_correct),
+            "feedback": "Recorded.",
+        }
     review, card_state = apply_review(
         session,
         payload["question_id"],
         payload.get("user_answer", ""),
         Grade(payload["grade"]),
-        payload.get("is_correct", grading["is_correct"]),
+        grading["is_correct"],
         grading["feedback"],
     )
     return {"review": review, "card_state": card_state, "llm_feedback": grading}

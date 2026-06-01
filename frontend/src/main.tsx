@@ -92,6 +92,15 @@ type Question = {
   active: boolean;
 };
 
+type CommandCardItem = {
+  id: string;
+  title: string;
+  detail: string;
+  kind: string;
+  task_id?: number | null;
+  focus_action?: boolean;
+};
+
 type Plan = {
   id?: number;
   date?: string;
@@ -100,7 +109,7 @@ type Plan = {
   secondary_focus?: { topic?: string; score?: number; minutes?: number; suggestion?: string | null } | null;
   training?: { hint?: string } | null;
   admin?: { hint?: string; options?: string[] } | null;
-  quiz?: { count?: number };
+  quiz?: { count?: number; topics?: Record<string, number>; command_items?: CommandCardItem[] };
   avoid?: string[];
 };
 
@@ -333,7 +342,7 @@ function storedPassword() {
 
 function quizSessionStorageKey(date: string, chapters: number[]) {
   const chapterKey = chapters.length ? chapters.slice().sort((a, b) => a - b).join('-') : 'all';
-  return `command-card-quiz-session:${date}:${chapterKey}`;
+  return `command-card-quiz-session:v2:${date}:${chapterKey}:ddia7-chinese13`;
 }
 
 function readStoredQuizSession(key: string, fetchedQuiz: Question[]) {
@@ -368,9 +377,10 @@ function stableQuizSession(date: string, chapters: number[], fetchedQuiz: Questi
 }
 
 function clearQuizSessionsForDate(date: string) {
-  const prefix = `command-card-quiz-session:${date}:`;
+  const legacyPrefix = `command-card-quiz-session:${date}:`;
+  const prefix = `command-card-quiz-session:v2:${date}:`;
   Object.keys(localStorage)
-    .filter((key) => key.startsWith(prefix))
+    .filter((key) => key.startsWith(prefix) || key.startsWith(legacyPrefix))
     .forEach((key) => localStorage.removeItem(key));
 }
 
@@ -665,9 +675,6 @@ function App() {
         nextTopics,
         nextTargets,
         nextTasks,
-        nextSources,
-        nextFacts,
-        nextApprovedFacts,
         nextEvents,
         nextDdiaSettings,
         nextDailySettings,
@@ -678,9 +685,6 @@ function App() {
         requestJson<Topic[]>('/api/topics'),
         requestJson<WeeklyTarget[]>('/api/weekly-targets'),
         requestJson<Task[]>('/api/tasks'),
-        requestJson<Source[]>('/api/sources'),
-        requestJson<Fact[]>('/api/facts?status=needs_review'),
-        requestJson<Fact[]>('/api/facts?status=approved'),
         requestJson<CalendarEvent[]>(`/api/calendar/events?date=${today}`),
         requestJson<DdiaChapterSettings>('/api/settings/ddia-chapters'),
         requestJson<DailySettings>(`/api/settings/daily?date=${today}`),
@@ -693,9 +697,6 @@ function App() {
       setTopics(nextTopics);
       setTargets(nextTargets);
       setTasks(nextTasks);
-      setSources(nextSources);
-      setFacts(nextFacts);
-      setApprovedFacts(nextApprovedFacts);
       setEvents(nextEvents);
       setDdiaSettings(nextDdiaSettings);
       setSelectedDdiaChapters(nextDdiaSettings.chapters || []);
@@ -839,6 +840,28 @@ function App() {
     return false;
   }
 
+  function upsertTask(nextTask: Task) {
+    setTasks((current) =>
+      current.some((task) => task.id === nextTask.id)
+        ? current.map((task) => (task.id === nextTask.id ? nextTask : task))
+        : [...current, nextTask],
+    );
+  }
+
+  function removeTaskFromState(taskId: number) {
+    setTasks((current) => current.filter((task) => task.id !== taskId));
+    setPlan((current) => {
+      if (!current?.quiz?.command_items) return current;
+      return {
+        ...current,
+        quiz: {
+          ...current.quiz,
+          command_items: current.quiz.command_items.filter((item) => item.task_id !== taskId),
+        },
+      };
+    });
+  }
+
   async function setActiveCardDate(nextDate: string) {
     if (!nextDate) return;
     setSaving(true);
@@ -915,7 +938,15 @@ function App() {
     try {
       const nextPlan = await requestJson<Plan>(`/api/plan/generate?date=${today}`, { method: 'POST' });
       setPlan(nextPlan);
-      await loadData();
+      clearQuizSessionsForDate(today);
+      const nextQuiz = await requestJson<Question[]>(`/api/quiz/today?date=${today}`);
+      const stableQuiz = stableQuizSession(today, selectedDdiaChapters, nextQuiz);
+      setQuiz(stableQuiz);
+      setQuizIndex(0);
+      setAnswer('');
+      setAnswerRevealed(false);
+      setQuizFeedback('');
+      setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -966,7 +997,7 @@ function App() {
   async function saveDailySetup() {
     setSaving(true);
     try {
-      await requestJson<CheckIn>('/api/checkin', {
+      const savedCheckin = await requestJson<CheckIn>('/api/checkin', {
         method: 'POST',
         body: {
           date: today,
@@ -1017,7 +1048,10 @@ function App() {
         tags: ['social'],
       });
 
-      await generatePlan();
+      const nextEvents = await requestJson<CalendarEvent[]>(`/api/calendar/events?date=${today}`);
+      setCheckin(savedCheckin);
+      setEvents(nextEvents);
+      setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1032,7 +1066,7 @@ function App() {
 
     setSaving(true);
     try {
-      await requestJson<Task>('/api/tasks', {
+      const created = await requestJson<Task>('/api/tasks', {
         method: 'POST',
         body: {
           title,
@@ -1044,8 +1078,9 @@ function App() {
           sort_order: (existingTodayWork.length + 1) * 1000,
         },
       });
+      upsertTask(created);
       setWorkTaskTitle('');
-      await loadData();
+      setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1060,7 +1095,7 @@ function App() {
 
     setSaving(true);
     try {
-      await requestJson<Task>('/api/tasks', {
+      const created = await requestJson<Task>('/api/tasks', {
         method: 'POST',
         body: {
           title,
@@ -1074,8 +1109,9 @@ function App() {
           priority_points: adminTaskPriority,
         },
       });
+      upsertTask(created);
       setAdminTaskTitle('');
-      await loadData();
+      setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1086,14 +1122,16 @@ function App() {
   async function updateTaskStatus(task: Task, status: TaskStatus) {
     setSaving(true);
     try {
+      let updated: Task;
       if (status === 'done') {
-        await requestJson<Task>(`/api/tasks/${task.id}/complete`, { method: 'POST' });
+        updated = await requestJson<Task>(`/api/tasks/${task.id}/complete`, { method: 'POST' });
       } else if (status === 'missed') {
-        await requestJson<Task>(`/api/tasks/${task.id}/miss`, { method: 'POST' });
+        updated = await requestJson<Task>(`/api/tasks/${task.id}/miss`, { method: 'POST' });
       } else {
-        await requestJson<Task>(`/api/tasks/${task.id}`, { method: 'PATCH', body: { status } });
+        updated = await requestJson<Task>(`/api/tasks/${task.id}`, { method: 'PATCH', body: { status } });
       }
-      await loadData();
+      upsertTask(updated);
+      setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1104,11 +1142,12 @@ function App() {
   async function updateTaskPriority(task: Task, priority: number) {
     setSaving(true);
     try {
-      await requestJson<Task>(`/api/tasks/${task.id}`, {
+      const updated = await requestJson<Task>(`/api/tasks/${task.id}`, {
         method: 'PATCH',
         body: { priority_points: Math.max(1, Math.min(5, priority)) },
       });
-      await loadData();
+      upsertTask(updated);
+      setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1123,7 +1162,8 @@ function App() {
     setSaving(true);
     try {
       await requestJson<{ ok: boolean }>(`/api/tasks/${task.id}`, { method: 'DELETE' });
-      await loadData();
+      removeTaskFromState(task.id);
+      setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1140,7 +1180,7 @@ function App() {
         return;
       }
 
-      await requestJson<Task>('/api/tasks', {
+      const created = await requestJson<Task>('/api/tasks', {
         method: 'POST',
         body: {
           title: `${plan.main_focus.topic} focus block`,
@@ -1152,7 +1192,8 @@ function App() {
           completed_at: status === 'done' ? new Date().toISOString() : null,
         },
       });
-      await loadData();
+      upsertTask(created);
+      setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1183,7 +1224,7 @@ function App() {
       });
       setQuizFeedback(result.llm_feedback?.feedback || '');
       moveToNextQuestion();
-      await loadData();
+      setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1218,7 +1259,13 @@ function App() {
           }),
         ),
       );
-      await loadData();
+      const orderById = new Map(nextOrder.map((item, index) => [item.id, (index + 1) * 1000]));
+      setTasks((current) =>
+        current.map((item) =>
+          orderById.has(item.id) ? { ...item, sort_order: orderById.get(item.id) || item.sort_order } : item,
+        ),
+      );
+      setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1440,77 +1487,26 @@ function App() {
   const adminTasks = tasks.filter(taskIsAdmin);
   const trainingTasks = tasks.filter(taskIsTraining);
   const todayWorkTasks = todayPlannedTasks(workTasks);
-  const commandWorkTasks = todayWorkTasks;
   const todayAdminTasks = todayPlannedAdminTasks(adminTasks);
-  const todayTrainingEvents = events.filter((event) => event.tags?.includes('training') || /bjj|lifting|train/i.test(event.title));
-  const todayChineseEvents = events.filter((event) => /chinese/i.test(event.title));
-  const todaySocialEvents = events.filter((event) => event.tags?.includes('social') || /social|friends|dinner|party|hangout|date/i.test(event.title));
   const quizTargetText = quizMix.length
     ? quizMix.map(([name, count]) => `${name} ${count}`).join(', ')
-    : 'DDIA 10, Chinese 10';
-  const focusCategory = mainTopic?.category || '';
-  const focusCoveredByWork = commandWorkTasks.some(
-    (task) => topicName(task.topic_id).toLowerCase() === plan?.main_focus?.topic?.toLowerCase(),
-  );
-  const focusAlreadyRecorded = tasks.some(
-    (task) => task.scheduled_date === today && mainTopic && task.topic_id === mainTopic.id,
-  );
-  const focusIsStandalone =
-    Boolean(plan?.main_focus?.topic) &&
-    !focusCoveredByWork &&
-    !focusAlreadyRecorded &&
-    !['admin', 'training', 'health', 'social'].includes(focusCategory);
-  const commandItems = [
-    ...commandWorkTasks.map((task) => ({
-      id: `work-${task.id}`,
-      title: task.title,
-      detail: task.status === 'missed' ? 'Work - missed earlier' : 'Work',
-      kind: 'work',
-      task,
-    })),
-    ...(focusIsStandalone && plan?.main_focus?.topic
-      ? [
-          {
-            id: 'focus',
-            title: plan.main_focus.topic,
-            detail: plan.main_focus.suggestion || `${plan.main_focus.minutes || 30} min`,
-            kind: 'focus',
-            focusAction: true,
-          },
-        ]
-      : []),
-    {
-      id: 'quiz',
-      title: 'Daily quiz',
-      detail: quizTargetText,
-      kind: 'quiz',
-    },
-    ...todayChineseEvents.map((event) => ({
-      id: `chinese-${event.id}`,
-      title: event.title,
-      detail: formatTime(event.start_at),
-      kind: 'study',
-    })),
-    ...todayAdminTasks.map((task) => ({
-      id: `admin-${task.id}`,
-      title: task.title,
-      detail: task.status === 'missed' ? 'Admin - missed earlier' : 'Admin',
-      kind: 'admin',
-      task,
-    })),
-    ...todayTrainingEvents.map((event) => ({
-      id: `training-${event.id}`,
-      title: event.title,
-      detail: formatTime(event.start_at),
-      kind: 'training',
-    })),
-    ...todaySocialEvents.map((event) => ({
-      id: `social-${event.id}`,
-      title: event.title,
-      detail: formatTime(event.start_at),
-      kind: 'social',
-    })),
-  ];
+    : 'DDIA 7, Chinese 13';
+  const taskById = new Map(tasks.map((task) => [task.id, task]));
+  const commandItems = (plan?.quiz?.command_items || [])
+    .map((item) => {
+      const task = item.task_id ? taskById.get(item.task_id) : undefined;
+      const statusDetail =
+        task && task.status !== 'planned'
+          ? `${topicName(task.topic_id)} - ${task.status}`
+          : undefined;
+      return {
+        ...item,
+        detail: item.id === 'quiz' ? quizTargetText : statusDetail || item.detail,
+        task,
+        focusAction: Boolean(item.focus_action),
+      };
+    })
+    .filter((item) => !item.task_id || item.task);
   const missedOrRecent = tasks
     .filter((task) => task.status === 'missed' || task.status === 'skipped' || task.scheduled_date === today)
     .slice()
@@ -2306,7 +2302,7 @@ function App() {
           <div className="settings-list">
             <div>
               <strong>Quiz size</strong>
-              <span>Every day: 10 DDIA questions and 10 Chinese questions.</span>
+              <span>Every day: 7 DDIA questions and 13 Chinese questions.</span>
             </div>
             <div>
               <strong>DDIA chapter filter</strong>

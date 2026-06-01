@@ -375,6 +375,59 @@ def test_import_mcq_jsonl_api_updates_overlapping_external_id(client, auth_heade
     assert fact.fact_text.endswith("Answer: Many small point reads and writes")
 
 
+def test_quiz_review_with_client_grade_does_not_call_llm(client, auth_headers, session, monkeypatch):
+    topic = Topic(name="DDIA", category=TopicCategory.professional, priority_weight=5)
+    session.add(topic)
+    session.commit()
+    session.refresh(topic)
+    source = Source(topic_id=topic.id, title="DDIA", source_type=SourceType.book_notes, raw_text="raw")
+    session.add(source)
+    session.commit()
+    session.refresh(source)
+    fact = AtomicFact(
+        source_id=source.id,
+        topic_id=topic.id,
+        fact_text="OLTP uses point reads.",
+        explanation="source backed",
+        status=FactStatus.approved,
+    )
+    session.add(fact)
+    session.commit()
+    session.refresh(fact)
+    question = Question(
+        fact_id=fact.id,
+        topic_id=topic.id,
+        question_type=QuestionType.multiple_choice,
+        prompt="Which fits OLTP?",
+        correct_answer="Point reads",
+        acceptable_answers=["Point reads", "A"],
+        choices=[{"label": "A", "text": "Point reads"}, {"label": "B", "text": "Long scans"}],
+        correct_choice="A",
+        explanation="source backed",
+    )
+    session.add(question)
+    session.commit()
+    session.refresh(question)
+
+    def explode():
+        raise AssertionError("LLM should not be called when is_correct is supplied")
+
+    monkeypatch.setattr("app.main.get_llm", explode)
+    response = client.post(
+        "/api/quiz/review",
+        headers=auth_headers,
+        json={
+            "question_id": question.id,
+            "user_answer": "A",
+            "grade": "good",
+            "is_correct": True,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["llm_feedback"]["feedback"] == "Recorded."
+
+
 def test_generate_plan_persists_retrievable_daily_plan(client, auth_headers, session):
     session.add(Topic(name="DDIA", category=TopicCategory.professional, priority_weight=5))
     session.commit()

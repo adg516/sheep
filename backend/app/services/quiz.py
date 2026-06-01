@@ -5,7 +5,7 @@ from app.models import AppSetting, CardState, Question, Topic, DailyPlan, Review
 
 
 DDIA_CHAPTER_SETTING_KEY = "ddia_chapters"
-DAILY_TOPIC_TARGETS = {"ddia": 10, "chinese": 10}
+DAILY_TOPIC_TARGETS = {"ddia": 7, "chinese": 13}
 
 
 def is_bjj_topic(topic: Topic | None) -> bool:

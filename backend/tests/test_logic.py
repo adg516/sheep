@@ -85,20 +85,20 @@ def test_quiz_keeps_some_topic_diversity():
     topic_ids=[q.topic_id for q in out]
     assert chinese.id in topic_ids
 
-def test_daily_quiz_targets_ten_ddia_and_ten_chinese():
+def test_daily_quiz_targets_seven_ddia_and_thirteen_chinese():
     s=mk(); ddia=Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5); chinese=Topic(name='Chinese',category=TopicCategory.language,priority_weight=4); other=Topic(name='Meditation',category=TopicCategory.health,priority_weight=3)
     s.add(ddia); s.add(chinese); s.add(other); s.commit(); s.refresh(ddia); s.refresh(chinese); s.refresh(other)
     for i in range(12):
         s.add(Question(fact_id=i+1,topic_id=ddia.id,prompt=f'ddia {i}',correct_answer='a',acceptable_answers=['a'],explanation='e'))
-    for i in range(11):
+    for i in range(15):
         s.add(Question(fact_id=100+i,topic_id=chinese.id,prompt=f'chinese {i}',correct_answer='a',acceptable_answers=['a'],explanation='e'))
     s.add(Question(fact_id=999,topic_id=other.id,prompt='other',correct_answer='a',acceptable_answers=['a'],explanation='e'))
     s.commit()
     out=select_today_questions(s,date.today())
     topic_ids=[q.topic_id for q in out]
     assert len(out)==20
-    assert topic_ids.count(ddia.id)==10
-    assert topic_ids.count(chinese.id)==10
+    assert topic_ids.count(ddia.id)==7
+    assert topic_ids.count(chinese.id)==13
     assert other.id not in topic_ids
 
 def test_ddia_chapter_setting_filters_ddia_cards():
@@ -134,6 +134,25 @@ def test_plan_includes_admin_enumeration_options():
     s=mk(); s.add(Topic(name='Startup',category=TopicCategory.professional,priority_weight=4)); s.add(AdminItem(title='Renew passport')); s.commit()
     p=generate_plan(s,date(2026,1,6))
     assert 'Renew passport' in p.admin['options']
+
+def test_generate_plan_snapshots_command_card_items():
+    s=mk()
+    ddia=Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5)
+    admin=Topic(name='Admin',category=TopicCategory.admin,priority_weight=3)
+    s.add(ddia); s.add(admin); s.commit(); s.refresh(ddia); s.refresh(admin)
+    on_date=date(2026,5,24)
+    s.add(Task(title='migration code',description='work_task',scheduled_date=on_date,sort_order=1000))
+    s.add(Task(title='reimbursement',description='admin_task',topic_id=admin.id,scheduled_date=on_date,priority_points=5))
+    s.add(CalendarEvent(title='Lifting',start_at=datetime(2026,5,24,18),end_at=datetime(2026,5,24,19),tags=['training']))
+    s.commit()
+
+    p=generate_plan(s,on_date)
+    items=p.quiz['command_items']
+    titles=[item['title'] for item in items]
+
+    assert titles.index('migration code') < titles.index('Daily quiz') < titles.index('reimbursement') < titles.index('Lifting')
+    assert items[0]['task_id'] is not None
+    assert p.quiz['topics']=={'DDIA':7,'Chinese':13}
 
 def test_sunday_plan_surfaces_meal_prep():
     s=mk(); s.add(Topic(name='Meal prep',category=TopicCategory.admin,priority_weight=3)); s.add(Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5)); s.commit()
