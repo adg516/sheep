@@ -1,6 +1,6 @@
 # Command Card Handoff
 
-Last updated: 2026-05-28
+Last updated: 2026-06-01
 
 ## Production
 
@@ -8,7 +8,7 @@ Last updated: 2026-05-28
 - Backend: https://arjunsheep-api.fly.dev
 - Current app password: `Galloran@1234`
 - Production branch: `main`
-- Latest deployed change: `Persist active command card date`
+- Latest deployed change: `Make command card generation explicit and smooth task edits`
 
 Security note: the app password is intentionally static because the user requested it for now. Treat it as a convenience password, not real security. Rotate later if this app becomes less private.
 
@@ -29,6 +29,7 @@ git push origin HEAD:main
 Recent commits:
 
 ```text
+fea0b10 Make command card generation explicit and smooth task edits
 ef80e08 Persist active command card date
 Stabilize daily quiz queue
 Keep command card date manual and carry missed tasks
@@ -52,6 +53,18 @@ fdf9afd Show daily commitments and prioritize work tasks
   - DDIA questions: 491
   - Spot check `ddia2-ch14-035` has `source_page_start=586`, `source_pdf_page_start=610`
 - Initial one-shot PowerShell import timed out. Chunked PowerShell import hit JSON encoding issues on 40 records; those 40 were resent successfully with Python `json.dumps(..., ensure_ascii=False)`.
+
+## 2026-06-01 Update
+
+- Deployed backend and frontend for commit `fea0b10`.
+- Daily quiz mix is now fixed at 7 DDIA + 13 Chinese.
+- Quiz session localStorage key was versioned so old 10/10 cached browser queues do not persist.
+- Normal multiple-choice quiz review no longer calls the LLM when the browser sends `is_correct`; backend records the supplied grade directly.
+- The command card now renders from `DailyPlan.quiz.command_items`, a snapshot produced only when `/api/plan/generate` runs.
+- Adding/reordering/statusing/deleting work/admin tasks updates local task state optimistically and no longer calls full `loadData()`, so it does not regenerate or reshape the command card.
+- Saving daily setup no longer generates the command card automatically. It saves check-in/events only; user must click Generate.
+- Common app load no longer fetches source/fact review data from the removed Notes flow.
+- Live smoke after deploy for `2026-06-01`: `/api/quiz/today` returned 20 cards with `DDIA=7, Chinese=13`.
 
 ## Current Product Shape
 
@@ -197,10 +210,10 @@ cd C:\Users\megab\Documents\Codex\2026-05-17\prior-conversation-with-codex-conve
 Last result:
 
 ```text
-40 passed
+42 passed
 ```
 
-The suite now includes route-level FastAPI tests in `backend/tests/test_api.py` for password protection, task priority persistence/clamping, task deletion, task date filtering, missed-task incompleteness, daily settings, active card date persistence, check-in upsert behavior, DDIA chapter settings, calendar event deletion, MCQ import creation/update overlap, and generated plan persistence. `backend/tests/test_logic.py` also covers stable same-day quiz ordering.
+The suite now includes route-level FastAPI tests in `backend/tests/test_api.py` for password protection, task priority persistence/clamping, task deletion, task date filtering, missed-task incompleteness, daily settings, active card date persistence, no-LLM multiple-choice review when `is_correct` is supplied, check-in upsert behavior, DDIA chapter settings, calendar event deletion, MCQ import creation/update overlap, and generated plan persistence. `backend/tests/test_logic.py` also covers stable same-day quiz ordering, 7/13 quiz targeting, and generated command-card item snapshots.
 
 Frontend build:
 
