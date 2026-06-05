@@ -931,6 +931,45 @@ main {
   background: #f8fafc;
 }
 
+.weekly-review-banner {
+  box-shadow: none;
+}
+
+.focus-area-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.focus-area-card {
+  display: grid;
+  gap: 0.75rem;
+  border: 1px solid #e1e8f0;
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 0.85rem;
+}
+
+.focus-area-card.needs-attention {
+  border-color: rgba(245, 158, 11, 0.42);
+  background: #fffbeb;
+}
+
+.focus-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.7rem;
+  color: #64748b;
+  font-size: 0.84rem;
+}
+
+.focus-edit-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr) minmax(0, 0.9fr);
+  gap: 0.65rem;
+  align-items: end;
+}
+
 .target-meta {
   display: flex;
   align-items: center;
@@ -1036,11 +1075,13 @@ main {
   .command-grid,
   .commitment-grid,
   .target-grid,
+  .focus-area-grid,
   .fact-grid {
     grid-template-columns: 1fr;
   }
 
   .target-grid,
+  .focus-area-grid,
   .fact-grid {
     gap: 0.65rem;
   }
@@ -1089,6 +1130,7 @@ main {
 
   .inline-form,
   .notes-grid,
+  .focus-edit-grid,
   .task-row,
   .daily-order-item,
   .list-item,

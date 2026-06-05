@@ -6,7 +6,7 @@ Last updated: 2026-06-01
 
 - Frontend: https://arjunsheep.vercel.app
 - Backend: https://arjunsheep-api.fly.dev
-- Current app password: `Galloran@1234`
+- Current app password: stored in deploy secrets/local browser state; do not print it in handoffs or logs.
 - Production branch: `main`
 - Latest deployed change: `Make command card generation explicit and smooth task edits`
 
@@ -143,6 +143,65 @@ Planner now records:
 {"count": 20, "topics": {"DDIA": 10, "Chinese": 10}}
 ```
 
+## 2026-06-05 Refactor: Morning Study, Focus Areas, Adaptive Quiz
+
+Implemented the product refactor around a lighter command-card model.
+
+Backend changes:
+
+- Added `backend/app/services/focus_areas.py`.
+- Added `/api/focus-areas` and `/api/settings/startup-deadline`.
+- Focus Area metadata uses `AppSetting`, not schema changes.
+- Default Focus Areas are ensured on authenticated `/api/focus-areas` reads.
+- Added Morning Study as the first generated command item.
+- Morning Study is time based, 35 min by default, 15 min light review on bad sleep.
+- Scheduled Chinese/Hindi/Spanish class satisfies Morning Study instead of adding another block.
+- Missed Morning Study is recorded as `description="morning_study"` and does not carry forward as debt.
+- Startup competes for Morning Study only when startup deadline is active.
+- Quiz capacity is adaptive:
+  - rough: 5
+  - normal: 10
+  - high: 20
+- Weighted daily load shrinks overloaded days to rough capacity and removes secondary focus.
+- BJJ remains excluded from quiz.
+
+Frontend changes:
+
+- Visible `Targets` tab is now `Focus Areas`.
+- Focus Areas are grouped as Core / Secondary / Exploration.
+- Focus Areas show/edit priority, self-rated weakness, active state, group, quiz weakness, last touched, momentum, and attention state.
+- Today card shows Morning Study near the top and keeps the card as a stable generated snapshot.
+- Quiz tab reflects adaptive quiz size and mix.
+- Settings has startup deadline/deliverable controls.
+- Notes tab remains removed from visible navigation.
+
+Verification:
+
+```powershell
+cd C:\Users\megab\Documents\Codex\2026-05-17\prior-conversation-with-codex-conversation-role\sheep\backend
+.\.venv\Scripts\python.exe -m pytest
+# 52 passed
+```
+
+```powershell
+cd C:\Users\megab\Documents\Codex\2026-05-17\prior-conversation-with-codex-conversation-role\sheep\frontend
+C:\Users\megab\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe .\node_modules\vite\bin\vite.js build
+# succeeded
+```
+
+Local smoke test:
+
+- Started local backend with a throwaway local password.
+- Started local Vite with local API env.
+- Verified Today renders, Morning Study appears first after Generate, Focus Areas renders grouped, Settings renders startup controls.
+
+Deployment completed after this entry:
+
+- Backend: Fly deploy to `https://arjunsheep-api.fly.dev/`
+- Frontend: Vercel production deploy, aliased to `https://arjunsheep.vercel.app`
+
+---
+
 DDIA chapter selection moved to the Quiz tab. Settings only summarizes the current chapter filter.
 
 Live verification after deploy showed:
@@ -152,9 +211,11 @@ DDIA    10
 Chinese 10
 ```
 
-## Targets Tab
+## Legacy Targets Tab Notes
 
-Targets tab now supports:
+The old Targets tab has been superseded by Focus Areas. The backend weekly-target endpoints still exist for compatibility.
+
+Previous Targets behavior:
 
 - Add topic
 - Pick category for any topic
@@ -210,10 +271,10 @@ cd C:\Users\megab\Documents\Codex\2026-05-17\prior-conversation-with-codex-conve
 Last result:
 
 ```text
-42 passed
+52 passed
 ```
 
-The suite now includes route-level FastAPI tests in `backend/tests/test_api.py` for password protection, task priority persistence/clamping, task deletion, task date filtering, missed-task incompleteness, daily settings, active card date persistence, no-LLM multiple-choice review when `is_correct` is supplied, check-in upsert behavior, DDIA chapter settings, calendar event deletion, MCQ import creation/update overlap, and generated plan persistence. `backend/tests/test_logic.py` also covers stable same-day quiz ordering, 7/13 quiz targeting, and generated command-card item snapshots.
+The suite now includes route-level FastAPI tests in `backend/tests/test_api.py` for password protection, task priority persistence/clamping, task deletion, task date filtering, missed-task incompleteness, daily settings, active card date persistence, Focus Areas, startup deadline settings, no-LLM multiple-choice review when `is_correct` is supplied, check-in upsert behavior, DDIA chapter settings, calendar event deletion, MCQ import creation/update overlap, and generated plan persistence. `backend/tests/test_logic.py` also covers stable same-day quiz ordering, adaptive quiz targeting, Morning Study, overload behavior, BJJ quiz exclusion, and generated command-card item snapshots.
 
 Frontend build:
 
@@ -233,7 +294,7 @@ Invoke-RestMethod -Uri https://arjunsheep-api.fly.dev/healthz
 Live quiz mix:
 
 ```powershell
-$headers=@{'x-app-password'='Galloran@1234'}
+$headers=@{'x-app-password'='<APP_PASSWORD>'}
 $topics=Invoke-RestMethod -Headers $headers -Uri 'https://arjunsheep-api.fly.dev/api/topics'
 $topicById=@{}
 foreach ($t in $topics) { $topicById[[int]$t.id]=$t.name }
@@ -251,7 +312,7 @@ Recent requested product direction:
 - The main card should be the actual ordered list of things to do today.
 - Mentally strenuous tasks first.
 - Admin/lifting/social later.
-- Daily quiz commitment is fine: always DDIA 10 + Chinese 10.
+- Daily quiz commitment is fine, but the latest model is adaptive 5/10/20 with strong Chinese bias and DDIA/ML kept alive.
 - BJJ quizzing is out.
 - Work tasks should be reorderable and all planned work tasks should appear on the card.
 - Card task rows should be actionable with Done/Missed/Skip.

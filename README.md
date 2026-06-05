@@ -19,8 +19,9 @@ You shared an OpenAI key in chat. Rotate/revoke it immediately in the OpenAI das
 ## Architecture
 - **Backend**: FastAPI + SQLModel + configurable DB URL (`backend/app`)
 - **Frontend**: React + Vite + TypeScript (`frontend`)
-- **Planner**: deterministic scoring for day type, deficits, staleness, weakness, missed recency
-- **Quiz**: due + weakness + importance + focus + randomness
+- **Planner**: deterministic scoring for day type, Morning Study, staleness, weakness, missed recency, and weighted daily load
+- **Focus Areas**: priority + self-rated weakness + quiz weakness + last-touch signals, grouped as Core/Secondary/Exploration
+- **Quiz**: adaptive 5/10/20 question sessions using due + weakness + importance + focus + randomness, with BJJ excluded
 - **LLM adapter**: mock by default, OpenAI adapter when `OPENAI_API_KEY` is set
 - **Calendar**: manual events + google placeholder via `source=google`
 
@@ -71,7 +72,7 @@ Frontend (`frontend/.env`):
 - `VITE_APP_PASSWORD`
 
 ## Core Endpoints
-Health, Topics, Weekly Targets, Tasks, Sources/Facts/Questions, Quiz, Planner, Calendar manual events.
+Health, Topics, Focus Areas, Weekly Targets, Tasks, Sources/Facts/Questions, Quiz, Planner, Calendar manual events, Settings.
 
 ## Deploy
 ### 1. Fly Backend

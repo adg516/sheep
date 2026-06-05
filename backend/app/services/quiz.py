@@ -5,7 +5,7 @@ from app.models import AppSetting, CardState, Question, Topic, DailyPlan, Review
 
 
 DDIA_CHAPTER_SETTING_KEY = "ddia_chapters"
-DAILY_TOPIC_TARGETS = {"ddia": 7, "chinese": 13}
+DEFAULT_TOPIC_TARGETS = {"Chinese": 5, "DDIA": 2, "ML / LLMs": 1, "LeetCode": 1, "weakest": 1}
 
 
 def is_bjj_topic(topic: Topic | None) -> bool:
@@ -28,6 +28,15 @@ def ddia_question_allowed(q: Question, topic: Topic | None, chapters: set[int]) 
 def topic_key(topic: Topic | None) -> str:
     return topic.name.strip().lower() if topic else "unknown"
 
+def target_matches_topic(target: str, topic: Topic | None) -> bool:
+    key=topic_key(topic)
+    target_key=target.strip().lower()
+    if target_key=="ml / llms":
+        return key in {"ml / llms", "ml", "machine learning", "deep learning", "llms", "modern llm concepts"}
+    if target_key=="leetcode":
+        return key in {"leetcode", "leetcode concepts"}
+    return key==target_key
+
 def stable_random_bonus(question_id: int | None, on_date: date) -> float:
     digest=hashlib.sha256(f"{on_date.isoformat()}:{question_id or 0}".encode("utf-8")).hexdigest()
     return (int(digest[:8], 16) / 0xFFFFFFFF) * 0.3
@@ -36,6 +45,9 @@ def select_today_questions(session:Session, on_date:date):
     questions=session.exec(select(Question).where(Question.active==True)).all()
     plan=session.exec(select(DailyPlan).where(DailyPlan.date==on_date).order_by(DailyPlan.generated_at.desc())).first()
     focus=plan.main_focus.get("topic") if plan else None
+    plan_quiz=(plan.quiz or {}) if plan else {}
+    count=int(plan_quiz.get("count") or sum(DEFAULT_TOPIC_TARGETS.values()))
+    topic_targets=plan_quiz.get("topics") or DEFAULT_TOPIC_TARGETS
     ddia_chapters=selected_ddia_chapters(session)
     ranked=[]
     for q in questions:
@@ -52,15 +64,33 @@ def select_today_questions(session:Session, on_date:date):
         rand=stable_random_bonus(q.id, on_date)
         ranked.append((q,topic,due+weak+imp+bonus+rand))
     ranked.sort(key=lambda x:x[2], reverse=True)
-    targeted=[]
-    for target_topic, target_count in DAILY_TOPIC_TARGETS.items():
-        topic_questions=[q for q,topic,_ in ranked if topic_key(topic)==target_topic]
-        targeted.extend(topic_questions[:target_count])
-    if targeted:
-        return targeted
 
-    count=20
-    if plan and plan.quiz.get("count"): count=plan.quiz["count"]
+    selected=[]
+    selected_ids=set()
+
+    def add_from(candidates, limit:int):
+        for question, _topic, _score in candidates:
+            if question.id in selected_ids:
+                continue
+            selected.append(question)
+            selected_ids.add(question.id)
+            if len(selected_ids) >= limit:
+                return
+
+    for target_topic, target_count in topic_targets.items():
+        if target_topic.lower()=="weakest":
+            add_from(ranked, min(count, len(selected)+int(target_count)))
+            continue
+        topic_questions=[row for row in ranked if target_matches_topic(target_topic, row[1])]
+        add_from(topic_questions, min(count, len(selected)+int(target_count)))
+        if len(selected)>=count:
+            return selected[:count]
+
+    if len(selected)<count:
+        add_from(ranked, count)
+    if selected:
+        return selected[:count]
+
     topic_limit=max(2, count//2)
     selected=[]
     overflow=[]

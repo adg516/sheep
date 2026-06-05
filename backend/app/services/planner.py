@@ -1,80 +1,178 @@
+from __future__ import annotations
+
 from datetime import date, datetime, timedelta
+
 from sqlmodel import Session, select
-from app.models import AdminItem, CalendarEvent, DailyCheckIn, DailyPlan, Task, TaskStatus, Topic, Review, Question, CardState, EnergyCost
 
-QUIZ_TOPICS = {"DDIA": 7, "Chinese": 13}
+from app.models import (
+    AdminItem,
+    CalendarEvent,
+    CardState,
+    DailyCheckIn,
+    DailyPlan,
+    Question,
+    Task,
+    TaskStatus,
+    Topic,
+)
+from app.services.focus_areas import (
+    focus_area_rows,
+    get_startup_deadline,
+    staleness_score,
+)
 
-def classify_day(events:list[CalendarEvent])->str:
-    titles=" ".join(e.title.lower() for e in events)
-    if "bjj" in titles and any(e.start_at.hour>=20 for e in events if "bjj" in e.title.lower()): return "late_bjj_day"
-    if "social" in titles or "friends" in titles: return "social_day"
-    if "office" in titles or "work" in titles: return "office_day"
-    if "bjj" in titles or "lifting" in titles or "train" in titles: return "training_day"
+
+QUIZ_MIXES = {
+    "rough": {
+        "count": 5,
+        "topics": {"Chinese": 3, "DDIA": 1, "weakest": 1},
+        "label": "5 questions - rough day, Chinese-biased",
+    },
+    "normal": {
+        "count": 10,
+        "topics": {"Chinese": 5, "DDIA": 2, "ML / LLMs": 1, "LeetCode": 1, "weakest": 1},
+        "label": "10 questions - normal day, Chinese-biased",
+    },
+    "high": {
+        "count": 20,
+        "topics": {
+            "Chinese": 10,
+            "DDIA": 4,
+            "ML / LLMs": 2,
+            "LeetCode": 1,
+            "Hindi": 1,
+            "Spanish": 1,
+            "weakest": 1,
+        },
+        "label": "20 questions - high-capacity day",
+    },
+}
+
+LOAD_WEIGHTS = {
+    "morning_study": 2,
+    "work": 2,
+    "training": 2,
+    "social": 2,
+    "admin": 1,
+    "language_class": 2,
+    "meal_prep": 2,
+    "quiz": 1,
+}
+
+LANGUAGE_NAMES = ("chinese", "hindi", "spanish")
+MORNING_STUDY_ELIGIBLE = {
+    "ddia",
+    "leetcode",
+    "ml / llms",
+    "chinese",
+    "hindi",
+    "spanish",
+    "useful/boring reading",
+    "meditation study",
+    "meditation",
+    "computational psychiatry / health-tech",
+}
+HEAVY_MORNING_TOPICS = {"ddia", "leetcode", "ml / llms", "startup"}
+
+
+def classify_day(events: list[CalendarEvent]) -> str:
+    titles = " ".join(e.title.lower() for e in events)
+    if "bjj" in titles and any(e.start_at.hour >= 20 for e in events if "bjj" in e.title.lower()):
+        return "late_bjj_day"
+    if "social" in titles or "friends" in titles:
+        return "social_day"
+    if "office" in titles or "work" in titles:
+        return "office_day"
+    if "bjj" in titles or "lifting" in titles or "train" in titles:
+        return "training_day"
     return "open_day"
 
-def score_topic(session:Session, topic:Topic, on_date:date, day_type:str, has_bjj:bool=False)->float:
-    week_start=on_date-timedelta(days=on_date.weekday())
-    done=session.exec(select(Task).where(Task.topic_id==topic.id, Task.status==TaskStatus.done, Task.scheduled_date>=week_start)).all()
-    deficits=1 if len(done)==0 else 0
-    last_done=session.exec(select(Task).where(Task.topic_id==topic.id, Task.status==TaskStatus.done).order_by(Task.completed_at.desc())).first()
-    stale=2 if (not last_done or (datetime.utcnow()- (last_done.completed_at or datetime.utcnow())).days>5) else 0
-    questions=session.exec(select(Question.id).where(Question.topic_id==topic.id)).all()
-    weakness=0
+
+def score_topic(session: Session, topic: Topic, on_date: date, day_type: str, has_bjj: bool = False) -> float:
+    week_start = on_date - timedelta(days=on_date.weekday())
+    done = session.exec(
+        select(Task).where(
+            Task.topic_id == topic.id,
+            Task.status == TaskStatus.done,
+            Task.scheduled_date >= week_start,
+        )
+    ).all()
+    deficits = 1 if len(done) == 0 else 0
+    last_done = session.exec(
+        select(Task).where(Task.topic_id == topic.id, Task.status == TaskStatus.done).order_by(Task.completed_at.desc())
+    ).first()
+    stale = 2 if (not last_done or (datetime.utcnow() - (last_done.completed_at or datetime.utcnow())).days > 5) else 0
+    questions = session.exec(select(Question.id).where(Question.topic_id == topic.id)).all()
+    weakness = 0
     if questions:
-        cards=session.exec(select(CardState).where(CardState.question_id.in_(questions))).all()
+        cards = session.exec(select(CardState).where(CardState.question_id.in_(questions))).all()
         if cards:
-            avg=sum(c.recent_accuracy for c in cards)/len(cards)
-            weakness=2 if avg<0.6 else 0
-    missed=session.exec(select(Task).where(Task.topic_id==topic.id, Task.status==TaskStatus.missed, Task.created_at>=datetime.utcnow()-timedelta(days=7))).all()
-    missed_s=1 if missed else 0
+            avg = sum(c.recent_accuracy for c in cards) / len(cards)
+            weakness = 2 if avg < 0.6 else 0
+    missed = session.exec(
+        select(Task).where(
+            Task.topic_id == topic.id,
+            Task.status == TaskStatus.missed,
+            Task.created_at >= datetime.utcnow() - timedelta(days=7),
+        )
+    ).all()
+    missed_s = 1 if missed else 0
     category = topic.category.value if hasattr(topic.category, "value") else topic.category
-    energy_penalty=1 if day_type=="late_bjj_day" and category=="professional" else 0
-    score=topic.priority_weight+deficits+stale+weakness+missed_s-energy_penalty
-    name=topic.name.lower()
-    is_weekend=on_date.weekday()>=5
-    if name=="ddia":
+    energy_penalty = 1 if day_type == "late_bjj_day" and category == "professional" else 0
+    score = topic.priority_weight + deficits + stale + weakness + missed_s - energy_penalty
+    name = topic.name.lower()
+    is_weekend = on_date.weekday() >= 5
+    if name == "ddia":
         score += 3 if is_weekend else -5
-    if name=="leetcode":
+    if name == "leetcode":
         score += -8 if has_bjj else 2
-    if name=="meal prep" and on_date.weekday()==6:
+    if name == "meal prep" and on_date.weekday() == 6:
         score += 4
     if name in {"reading", "fun reading"} and is_weekend:
         score += 1
     return score
 
-def focus_payload(topic:Topic, score:float, on_date:date, has_bjj:bool)->dict:
-    name=topic.name
-    suggestion=None
-    minutes=45
+
+def focus_payload(topic: Topic, score: float, on_date: date, has_bjj: bool) -> dict:
+    name = topic.name
+    suggestion = None
+    minutes = 45
     category = topic.category.value if hasattr(topic.category, "value") else topic.category
-    if name.lower()=="ddia":
-        minutes=30
-        suggestion="30 min DDIA reading block; weekends only unless you choose otherwise"
-    elif name.lower()=="leetcode":
-        suggestion="1 LeetCode problem; scheduled for non-BJJ days"
-    elif name.lower() in {"reading", "fun reading"}:
-        minutes=30
-        suggestion="Light reading bucket"
-    elif name.lower()=="meal prep":
-        minutes=60
-        suggestion="Sunday meal prep block"
-    elif category=="professional":
-        suggestion="Pick one concrete work task and finish the smallest useful slice"
+    if name.lower() == "ddia":
+        minutes = 30
+        suggestion = "30 min DDIA reading block; weekends only unless you choose otherwise"
+    elif name.lower() == "leetcode":
+        suggestion = "1 LeetCode problem; scheduled for non-BJJ days"
+    elif name.lower() in {"reading", "fun reading", "useful/boring reading"}:
+        minutes = 30
+        suggestion = "Light reading bucket"
+    elif name.lower() == "meal prep":
+        minutes = 60
+        suggestion = "Sunday meal prep block"
+    elif category == "professional":
+        suggestion = "Pick one concrete work task and finish the smallest useful slice"
     return {"topic": name, "score": score, "minutes": minutes, "suggestion": suggestion}
+
 
 def category_value(topic: Topic | None) -> str:
     if not topic:
         return ""
     return topic.category.value if hasattr(topic.category, "value") else str(topic.category)
 
+
 def task_is_open_for_date(task: Task, on_date: date) -> bool:
+    if task.description == "morning_study":
+        return task.status == TaskStatus.planned and task.scheduled_date == on_date
     if task.status == TaskStatus.planned:
         return task.scheduled_date == on_date
     if task.status == TaskStatus.missed:
         return task.scheduled_date is None or task.scheduled_date <= on_date
     return False
 
+
 def task_bucket(task: Task, topics_by_id: dict[int, Topic]) -> str:
+    if task.description == "morning_study":
+        return "morning_study"
     topic = topics_by_id.get(task.topic_id) if task.topic_id else None
     category = category_value(topic)
     if task.description == "admin_task" or category == "admin":
@@ -85,11 +183,14 @@ def task_bucket(task: Task, topics_by_id: dict[int, Topic]) -> str:
         return "work"
     return category or "other"
 
+
 def task_sort_key(task: Task):
     return (task.sort_order or 0, task.created_at or datetime.min, task.id or 0)
 
+
 def admin_sort_key(task: Task):
     return (-(task.priority_points or 3), task.sort_order or 0, task.created_at or datetime.min, task.id or 0)
+
 
 def task_command_item(task: Task, kind: str, detail: str) -> dict:
     return {
@@ -100,8 +201,10 @@ def task_command_item(task: Task, kind: str, detail: str) -> dict:
         "task_id": task.id,
     }
 
+
 def format_event_time(value: datetime) -> str:
     return value.strftime("%I:%M %p").lstrip("0")
+
 
 def event_command_item(event: CalendarEvent, kind: str) -> dict:
     return {
@@ -111,13 +214,113 @@ def event_command_item(event: CalendarEvent, kind: str) -> dict:
         "detail": format_event_time(event.start_at) if hasattr(event.start_at, "strftime") else "",
     }
 
-def build_command_items(
+
+def language_study_event(events: list[CalendarEvent]) -> CalendarEvent | None:
+    for event in events:
+        title = event.title.lower()
+        if any(language in title for language in LANGUAGE_NAMES):
+            return event
+    return None
+
+
+def morning_reason(row: dict, startup_deadline: dict) -> str:
+    name = row["name"]
+    if name.lower() == "startup" and startup_deadline.get("active"):
+        deliverable = startup_deadline.get("deliverable") or "active deliverable"
+        return f"Startup deadline active: {deliverable}"
+    days = row.get("days_since_touched")
+    if days is None:
+        return "No recent touch logged"
+    if days >= 7:
+        return f"Stale for {days} days"
+    if row.get("combined_weakness", 3) >= 4:
+        return f"Weakness {row['combined_weakness']}/5"
+    return "High priority morning momentum"
+
+
+def select_morning_study_area(session: Session, on_date: date, bad_sleep: bool) -> dict | None:
+    rows = focus_area_rows(session, on_date)
+    startup_deadline = get_startup_deadline(session)
+    scored = []
+    for row in rows:
+        name_key = row["name"].lower()
+        if name_key == "startup" and not startup_deadline.get("active"):
+            continue
+        if name_key not in MORNING_STUDY_ELIGIBLE and name_key != "startup":
+            continue
+        if not row["active"]:
+            continue
+        penalty = 2 if bad_sleep and name_key in HEAVY_MORNING_TOPICS else 0
+        deadline_bonus = 4 if name_key == "startup" and startup_deadline.get("active") else 0
+        score = (
+            row["priority"]
+            + staleness_score(row.get("days_since_touched"))
+            + row["combined_weakness"]
+            + deadline_bonus
+            - penalty
+        )
+        scored.append((score, row))
+    if not scored:
+        return None
+    scored.sort(key=lambda item: (item[0], item[1]["priority"], item[1]["name"]), reverse=True)
+    selected = scored[0][1]
+    return {**selected, "reason": morning_reason(selected, startup_deadline)}
+
+
+def morning_study_item(
     session: Session,
     on_date: date,
-    plan_main: dict,
+    checkin: DailyCheckIn | None,
+    events: list[CalendarEvent],
+) -> dict:
+    class_event = language_study_event(events)
+    if class_event:
+        title = class_event.title
+        language = next((name.title() for name in LANGUAGE_NAMES if name in title.lower()), "Language")
+        return {
+            "id": "morning-study",
+            "kind": "morning-study",
+            "title": "Morning Study",
+            "detail": f"{language} class satisfies the study anchor",
+            "morning_study": {
+                "topic": language,
+                "duration_minutes": 0,
+                "routine": "Wake up, brush teeth, make bed, make tea, then study.",
+                "reason": "Scheduled language class today.",
+                "satisfied_by_event_id": class_event.id,
+            },
+        }
+
+    bad_sleep = bool(checkin and checkin.sleep_quality.value == "bad")
+    selected = select_morning_study_area(session, on_date, bad_sleep) or {
+        "topic_id": None,
+        "name": "Chinese",
+        "reason": "Default light study anchor",
+    }
+    duration = 15 if bad_sleep else 35
+    title = "Morning Study - Light Review" if bad_sleep else "Morning Study"
+    return {
+        "id": "morning-study",
+        "kind": "morning-study",
+        "title": title,
+        "detail": f"{selected['name']} - {duration} min - {selected['reason']}",
+        "morning_study": {
+            "topic_id": selected.get("topic_id"),
+            "topic": selected["name"],
+            "duration_minutes": duration,
+            "routine": "Wake up, brush teeth, make bed, make tea, then study.",
+            "reason": selected["reason"],
+        },
+        "morning_study_action": True,
+    }
+
+
+def collect_command_context(
+    session: Session,
+    on_date: date,
     events: list[CalendarEvent],
     topics: list[Topic],
-) -> list[dict]:
+) -> dict:
     topics_by_id = {topic.id: topic for topic in topics if topic.id is not None}
     tasks = session.exec(select(Task)).all()
     open_tasks = [task for task in tasks if task_is_open_for_date(task, on_date)]
@@ -132,30 +335,92 @@ def build_command_items(
     training_events = [
         event
         for event in events
-        if "training" in (event.tags or []) or any(word in event.title.lower() for word in ["bjj", "lifting", "train"])
+        if "training" in (event.tags or [])
+        or any(word in event.title.lower() for word in ["bjj", "lifting", "train"])
     ]
-    chinese_events = [event for event in events if "chinese" in event.title.lower()]
+    language_events = [event for event in events if language_study_event([event])]
     social_events = [
         event
         for event in events
         if "social" in (event.tags or [])
         or any(word in event.title.lower() for word in ["social", "friends", "dinner", "party", "hangout", "date"])
     ]
+    return {
+        "work_tasks": work_tasks,
+        "admin_tasks": admin_tasks,
+        "training_events": training_events,
+        "language_events": language_events,
+        "social_events": social_events,
+    }
+
+
+def weighted_load(context: dict, morning_item: dict) -> int:
+    load = LOAD_WEIGHTS["quiz"]
+    if morning_item and not morning_item.get("morning_study", {}).get("satisfied_by_event_id"):
+        load += LOAD_WEIGHTS["morning_study"]
+    load += len(context["work_tasks"]) * LOAD_WEIGHTS["work"]
+    load += len(context["training_events"]) * LOAD_WEIGHTS["training"]
+    load += len(context["social_events"]) * LOAD_WEIGHTS["social"]
+    load += len(context["language_events"]) * LOAD_WEIGHTS["language_class"]
+    for task in context["admin_tasks"]:
+        if "meal prep" in task.title.lower():
+            load += LOAD_WEIGHTS["meal_prep"]
+        else:
+            load += LOAD_WEIGHTS["admin"]
+    return load
+
+
+def quiz_plan_for_capacity(capacity: str) -> dict:
+    mix = QUIZ_MIXES[capacity]
+    return {"capacity": capacity, "count": mix["count"], "topics": mix["topics"], "label": mix["label"]}
+
+
+def determine_quiz_capacity(
+    day_type: str,
+    checkin: DailyCheckIn | None,
+    load: int,
+    on_date: date,
+) -> str:
+    sleep = checkin.sleep_quality.value if checkin else "meh"
+    overloaded = load >= 8
+    if sleep == "bad" or day_type == "late_bjj_day" or overloaded:
+        return "rough"
+    if on_date.weekday() >= 5 and day_type in {"open_day", "training_day"} and sleep in {"meh", "good"} and load <= 7:
+        return "high"
+    return "normal"
+
+
+def build_command_items(
+    plan_main: dict,
+    events: list[CalendarEvent],
+    topics: list[Topic],
+    context: dict,
+    morning_item: dict,
+    quiz_detail: str,
+) -> list[dict]:
+    work_tasks = context["work_tasks"]
+    admin_tasks = context["admin_tasks"]
+    training_events = context["training_events"]
+    language_events = context["language_events"]
+    social_events = context["social_events"]
 
     main_topic_name = str((plan_main or {}).get("topic") or "").lower()
+    morning_topic_name = str((morning_item.get("morning_study") or {}).get("topic") or "").lower()
     work_covers_focus = any(task.title.lower() == main_topic_name for task in work_tasks)
     main_topic = next((topic for topic in topics if topic.name.lower() == main_topic_name), None)
     main_category = category_value(main_topic)
     focus_is_standalone = bool(
         main_topic_name
+        and main_topic_name != morning_topic_name
         and not work_covers_focus
         and main_category not in {"admin", "training", "health", "social"}
     )
 
-    items: list[dict] = [
+    items: list[dict] = [morning_item]
+    items.extend(
         task_command_item(task, "work", "Work - missed earlier" if task.status == TaskStatus.missed else "Work")
         for task in work_tasks
-    ]
+    )
     if focus_is_standalone:
         items.append(
             {
@@ -166,8 +431,8 @@ def build_command_items(
                 "focus_action": True,
             }
         )
-    items.append({"id": "quiz", "kind": "quiz", "title": "Daily quiz", "detail": "DDIA 7, Chinese 13"})
-    items.extend(event_command_item(event, "study") for event in chinese_events)
+    items.append({"id": "quiz", "kind": "quiz", "title": "Daily quiz", "detail": quiz_detail})
+    items.extend(event_command_item(event, "study") for event in language_events)
     items.extend(
         task_command_item(task, "admin", "Admin - missed earlier" if task.status == TaskStatus.missed else "Admin")
         for task in admin_tasks
@@ -176,30 +441,66 @@ def build_command_items(
     items.extend(event_command_item(event, "social") for event in social_events)
     return items
 
-def generate_plan(session:Session, on_date:date):
-    events=session.exec(select(CalendarEvent).where(CalendarEvent.start_at>=datetime.combine(on_date, datetime.min.time()), CalendarEvent.start_at<datetime.combine(on_date+timedelta(days=1), datetime.min.time()))).all()
-    day_type=classify_day(events)
-    has_bjj=any("bjj" in e.title.lower() for e in events)
-    checkin=session.exec(select(DailyCheckIn).where(DailyCheckIn.date==on_date).order_by(DailyCheckIn.id.desc())).first()
-    topics=session.exec(select(Topic).where(Topic.active==True)).all()
-    ranked=sorted([(t,score_topic(session,t,on_date,day_type,has_bjj)) for t in topics], key=lambda x:x[1], reverse=True)
-    main=focus_payload(ranked[0][0], ranked[0][1], on_date, has_bjj) if ranked else {}
-    secondary=focus_payload(ranked[1][0], ranked[1][1], on_date, has_bjj) if len(ranked)>1 else None
-    if checkin and checkin.sleep_quality.value=="bad": secondary=None
-    avoid=["High cognitive tasks after BJJ"] if day_type=="late_bjj_day" else []
-    if has_bjj: avoid.append("LeetCode unless it is a tiny warm-up")
-    if on_date.weekday()<5: avoid.append("DDIA reading block; keep it for Saturday/Sunday")
-    quiz_count=20
-    admin_items=session.exec(select(AdminItem).where(AdminItem.active==True).order_by(AdminItem.created_at.desc())).all()
-    admin_options=[item.title for item in admin_items[:5]]
-    sunday_meal_prep=on_date.weekday()==6 and any(t.name.lower()=="meal prep" for t in topics)
+
+def generate_plan(session: Session, on_date: date):
+    events = session.exec(
+        select(CalendarEvent).where(
+            CalendarEvent.start_at >= datetime.combine(on_date, datetime.min.time()),
+            CalendarEvent.start_at < datetime.combine(on_date + timedelta(days=1), datetime.min.time()),
+        )
+    ).all()
+    day_type = classify_day(events)
+    has_bjj = any("bjj" in e.title.lower() for e in events)
+    checkin = session.exec(
+        select(DailyCheckIn).where(DailyCheckIn.date == on_date).order_by(DailyCheckIn.id.desc())
+    ).first()
+    topics = session.exec(select(Topic).where(Topic.active == True)).all()
+    ranked = sorted(
+        [(t, score_topic(session, t, on_date, day_type, has_bjj)) for t in topics],
+        key=lambda x: x[1],
+        reverse=True,
+    )
+    main = focus_payload(ranked[0][0], ranked[0][1], on_date, has_bjj) if ranked else {}
+    secondary = focus_payload(ranked[1][0], ranked[1][1], on_date, has_bjj) if len(ranked) > 1 else None
+    morning = morning_study_item(session, on_date, checkin, events)
+    context = collect_command_context(session, on_date, events, topics)
+    load = weighted_load(context, morning)
+    capacity = determine_quiz_capacity(day_type, checkin, load, on_date)
+    quiz_plan = quiz_plan_for_capacity(capacity)
+    if (checkin and checkin.sleep_quality.value == "bad") or load >= 8:
+        secondary = None
+
+    avoid = ["High cognitive tasks after BJJ"] if day_type == "late_bjj_day" else []
+    if has_bjj:
+        avoid.append("LeetCode unless it is a tiny warm-up")
+    if on_date.weekday() < 5:
+        avoid.append("DDIA reading block; keep it for Saturday/Sunday")
+
+    admin_items = session.exec(select(AdminItem).where(AdminItem.active == True).order_by(AdminItem.created_at.desc())).all()
+    admin_options = [item.title for item in admin_items[:5]]
+    sunday_meal_prep = on_date.weekday() == 6 and any(t.name.lower() == "meal prep" for t in topics)
     if sunday_meal_prep and "Meal prep" not in admin_options:
-        admin_options=["Meal prep", *admin_options]
-    training_hint="Training marked today; keep the post-training plan light" if day_type in {"late_bjj_day","training_day"} else "No training logged yet; add BJJ/lifting if it is happening"
-    admin_hint="Sunday: meal prep is the default admin task" if sunday_meal_prep else "Minimum viable day: 1 essential admin task"
+        admin_options = ["Meal prep", *admin_options]
+    training_hint = (
+        "Training marked today; keep the post-training plan light"
+        if day_type in {"late_bjj_day", "training_day"}
+        else "No training logged yet; add BJJ/lifting if it is happening"
+    )
+    admin_hint = "Sunday: meal prep is the default admin task" if sunday_meal_prep else "Minimum viable day: 1 essential admin task"
     if admin_options:
-        admin_hint=f"{admin_hint} from your list"
-    command_items=build_command_items(session, on_date, main, events, topics)
-    plan=DailyPlan(date=on_date, day_type=day_type, main_focus=main, secondary_focus=secondary, training={"hint":training_hint}, admin={"hint":admin_hint, "options":admin_options}, quiz={"count":quiz_count, "topics":QUIZ_TOPICS, "command_items":command_items}, avoid=avoid)
-    session.add(plan); session.commit(); session.refresh(plan)
+        admin_hint = f"{admin_hint} from your list"
+    command_items = build_command_items(main, events, topics, context, morning, quiz_plan["label"])
+    plan = DailyPlan(
+        date=on_date,
+        day_type=day_type,
+        main_focus=main,
+        secondary_focus=secondary,
+        training={"hint": training_hint},
+        admin={"hint": admin_hint, "options": admin_options},
+        quiz={**quiz_plan, "weighted_load": load, "command_items": command_items},
+        avoid=avoid,
+    )
+    session.add(plan)
+    session.commit()
+    session.refresh(plan)
     return plan

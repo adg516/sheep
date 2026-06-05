@@ -11,7 +11,7 @@ const isProductionFrontend =
 const defaultApi = isProductionFrontend ? productionApi : env.VITE_API_URL || productionApi;
 const defaultPassword = env.VITE_APP_PASSWORD || '';
 
-type Tab = 'Today' | 'Quiz' | 'Tasks' | 'Targets' | 'Settings';
+type Tab = 'Today' | 'Quiz' | 'Tasks' | 'Focus Areas' | 'Settings';
 type Grade = 'again' | 'hard' | 'good' | 'easy';
 type TaskStatus = 'planned' | 'done' | 'missed' | 'skipped';
 type TaskRowMode = 'status' | 'priority' | 'priority-status' | 'points-status';
@@ -99,6 +99,15 @@ type CommandCardItem = {
   kind: string;
   task_id?: number | null;
   focus_action?: boolean;
+  morning_study_action?: boolean;
+  morning_study?: {
+    topic_id?: number | null;
+    topic?: string;
+    duration_minutes?: number;
+    reason?: string;
+    routine?: string;
+    satisfied_by_event_id?: number | null;
+  };
 };
 
 type Plan = {
@@ -109,8 +118,37 @@ type Plan = {
   secondary_focus?: { topic?: string; score?: number; minutes?: number; suggestion?: string | null } | null;
   training?: { hint?: string } | null;
   admin?: { hint?: string; options?: string[] } | null;
-  quiz?: { count?: number; topics?: Record<string, number>; command_items?: CommandCardItem[] };
+  quiz?: {
+    count?: number;
+    topics?: Record<string, number>;
+    command_items?: CommandCardItem[];
+    capacity?: string;
+    label?: string;
+    weighted_load?: number;
+  };
   avoid?: string[];
+};
+
+type FocusArea = {
+  topic_id: number;
+  name: string;
+  category: string;
+  group: 'core' | 'secondary' | 'exploration';
+  priority: number;
+  self_rated_weakness: number;
+  quiz_weakness?: number | null;
+  combined_weakness: number;
+  last_touched?: string | null;
+  days_since_touched?: number | null;
+  momentum: string;
+  needs_attention: boolean;
+  active: boolean;
+};
+
+type StartupDeadline = {
+  active: boolean;
+  deliverable: string;
+  due_date?: string | null;
 };
 
 type DdiaChapterSettings = {
@@ -159,8 +197,13 @@ type ButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
   size?: 'sm' | 'md';
 };
 
-const tabs: Tab[] = ['Today', 'Quiz', 'Tasks', 'Targets', 'Settings'];
+const tabs: Tab[] = ['Today', 'Quiz', 'Tasks', 'Focus Areas', 'Settings'];
 const targetTypes = ['blocks', 'minutes', 'questions', 'sessions', 'binary'];
+const focusGroups = [
+  { key: 'core', title: 'Core' },
+  { key: 'secondary', title: 'Secondary' },
+  { key: 'exploration', title: 'Exploration' },
+] as const;
 const categoryOrder = [
   { key: 'professional', title: 'Professional' },
   { key: 'language', title: 'Study' },
@@ -201,6 +244,18 @@ function titleCase(value?: string) {
   return value
     .replace(/_/g, ' ')
     .replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
+function focusGroupTitle(value?: string) {
+  const group = focusGroups.find((item) => item.key === value);
+  return group?.title || titleCase(value);
+}
+
+function lastTouchedText(area: FocusArea) {
+  if (area.days_since_touched === null || area.days_since_touched === undefined) return 'No recent touch logged';
+  if (area.days_since_touched === 0) return 'Today';
+  if (area.days_since_touched === 1) return 'Yesterday';
+  return `${area.days_since_touched} days ago`;
 }
 
 function displayCategory(value?: string) {
@@ -340,9 +395,9 @@ function storedPassword() {
   return '';
 }
 
-function quizSessionStorageKey(date: string, chapters: number[]) {
+function quizSessionStorageKey(date: string, chapters: number[], profile: string) {
   const chapterKey = chapters.length ? chapters.slice().sort((a, b) => a - b).join('-') : 'all';
-  return `command-card-quiz-session:v2:${date}:${chapterKey}:ddia7-chinese13`;
+  return `command-card-quiz-session:v3:${date}:${chapterKey}:${profile}`;
 }
 
 function readStoredQuizSession(key: string, fetchedQuiz: Question[]) {
@@ -365,8 +420,19 @@ function readStoredQuizSession(key: string, fetchedQuiz: Question[]) {
   }
 }
 
-function stableQuizSession(date: string, chapters: number[], fetchedQuiz: Question[]) {
-  const key = quizSessionStorageKey(date, chapters);
+function quizStorageProfile(plan: Plan | null, fetchedQuiz: Question[]) {
+  const quizPlan = plan?.quiz || {};
+  const topics = quizPlan.topics
+    ? Object.entries(quizPlan.topics)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([name, count]) => `${name}${count}`)
+        .join('-')
+    : '';
+  return `${quizPlan.capacity || 'unplanned'}-${quizPlan.count || fetchedQuiz.length}-${topics || 'ranked'}`;
+}
+
+function stableQuizSession(date: string, chapters: number[], fetchedQuiz: Question[], plan: Plan | null) {
+  const key = quizSessionStorageKey(date, chapters, quizStorageProfile(plan, fetchedQuiz));
   const stored = readStoredQuizSession(key, fetchedQuiz);
   if (stored) {
     localStorage.setItem(key, JSON.stringify(stored));
@@ -379,8 +445,9 @@ function stableQuizSession(date: string, chapters: number[], fetchedQuiz: Questi
 function clearQuizSessionsForDate(date: string) {
   const legacyPrefix = `command-card-quiz-session:${date}:`;
   const prefix = `command-card-quiz-session:v2:${date}:`;
+  const currentPrefix = `command-card-quiz-session:v3:${date}:`;
   Object.keys(localStorage)
-    .filter((key) => key.startsWith(prefix) || key.startsWith(legacyPrefix))
+    .filter((key) => key.startsWith(currentPrefix) || key.startsWith(prefix) || key.startsWith(legacyPrefix))
     .forEach((key) => localStorage.removeItem(key));
 }
 
@@ -525,6 +592,7 @@ function App() {
   const [plan, setPlan] = useState<Plan | null>(null);
   const [topics, setTopics] = useState<Topic[]>([]);
   const [targets, setTargets] = useState<WeeklyTarget[]>([]);
+  const [focusAreas, setFocusAreas] = useState<FocusArea[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [sources, setSources] = useState<Source[]>([]);
   const [facts, setFacts] = useState<Fact[]>([]);
@@ -540,6 +608,11 @@ function App() {
   const [dailySettings, setDailySettings] = useState<DailySettings>({
     date: today,
     work_task_target: 1,
+  });
+  const [startupDeadline, setStartupDeadline] = useState<StartupDeadline>({
+    active: false,
+    deliverable: '',
+    due_date: '',
   });
   const [workTaskTarget, setWorkTaskTarget] = useState(1);
 
@@ -557,6 +630,8 @@ function App() {
   const [newTopicName, setNewTopicName] = useState('');
   const [newTopicCategory, setNewTopicCategory] = useState('professional');
   const [newTopicPriority, setNewTopicPriority] = useState(3);
+  const [newFocusGroup, setNewFocusGroup] = useState<FocusArea['group']>('secondary');
+  const [newFocusWeakness, setNewFocusWeakness] = useState(3);
   const [targetTopicId, setTargetTopicId] = useState<number | ''>('');
   const [targetType, setTargetType] = useState('blocks');
   const [targetValue, setTargetValue] = useState(1);
@@ -592,7 +667,7 @@ function App() {
       setAppPassword('');
       setUnlockPassword('');
       setSettingsDraft((current) => ({ ...current, appPassword: '' }));
-      throw new Error('Saved password has unsupported characters. Re-enter Galloran@1234 to unlock.');
+      throw new Error('Saved password has unsupported characters. Re-enter the app password to unlock.');
     }
 
     const body =
@@ -674,33 +749,39 @@ function App() {
         nextQuiz,
         nextTopics,
         nextTargets,
+        nextFocusAreas,
         nextTasks,
         nextEvents,
         nextDdiaSettings,
         nextDailySettings,
+        nextStartupDeadline,
       ] = await Promise.all([
         requestJson<Plan | null>(`/api/plan/today?date=${today}`),
         requestJson<CheckIn | null>(`/api/checkin?date=${today}`),
         requestJson<Question[]>(`/api/quiz/today?date=${today}`),
         requestJson<Topic[]>('/api/topics'),
         requestJson<WeeklyTarget[]>('/api/weekly-targets'),
+        requestJson<FocusArea[]>('/api/focus-areas'),
         requestJson<Task[]>('/api/tasks'),
         requestJson<CalendarEvent[]>(`/api/calendar/events?date=${today}`),
         requestJson<DdiaChapterSettings>('/api/settings/ddia-chapters'),
         requestJson<DailySettings>(`/api/settings/daily?date=${today}`),
+        requestJson<StartupDeadline>('/api/settings/startup-deadline'),
       ]);
 
       setPlan(nextPlan);
-      const stableQuiz = stableQuizSession(today, nextDdiaSettings.chapters || [], nextQuiz);
+      const stableQuiz = stableQuizSession(today, nextDdiaSettings.chapters || [], nextQuiz, nextPlan);
       setCheckin(nextCheckin);
       setQuiz(stableQuiz);
       setTopics(nextTopics);
       setTargets(nextTargets);
+      setFocusAreas(nextFocusAreas);
       setTasks(nextTasks);
       setEvents(nextEvents);
       setDdiaSettings(nextDdiaSettings);
       setSelectedDdiaChapters(nextDdiaSettings.chapters || []);
       setDailySettings(nextDailySettings);
+      setStartupDeadline(nextStartupDeadline);
       setWorkTaskTarget(nextDailySettings.work_task_target);
       setError('');
       setQuizIndex((current) => (current >= stableQuiz.length ? 0 : current));
@@ -727,7 +808,7 @@ function App() {
       setAppPassword('');
       setUnlockPassword('');
       setSettingsDraft((current) => ({ ...current, appPassword: '' }));
-      setError('That password has unsupported characters. Type Galloran@1234 directly.');
+      setError('That password has unsupported characters. Type the app password directly.');
       return;
     }
     localStorage.setItem('command-card-password', password);
@@ -940,7 +1021,7 @@ function App() {
       setPlan(nextPlan);
       clearQuizSessionsForDate(today);
       const nextQuiz = await requestJson<Question[]>(`/api/quiz/today?date=${today}`);
-      const stableQuiz = stableQuizSession(today, selectedDdiaChapters, nextQuiz);
+      const stableQuiz = stableQuizSession(today, selectedDdiaChapters, nextQuiz, nextPlan);
       setQuiz(stableQuiz);
       setQuizIndex(0);
       setAnswer('');
@@ -1201,6 +1282,46 @@ function App() {
     }
   }
 
+  async function markMorningStudy(item: CommandCardItem, status: TaskStatus) {
+    const study = item.morning_study || {};
+    setSaving(true);
+    try {
+      const created = await requestJson<Task>('/api/tasks', {
+        method: 'POST',
+        body: {
+          title: `${item.title}: ${study.topic || 'Study'}`,
+          topic_id: study.topic_id || null,
+          description: 'morning_study',
+          energy_cost: study.duration_minutes && study.duration_minutes <= 15 ? 'low' : 'medium',
+          duration_minutes: study.duration_minutes || 35,
+          status,
+          scheduled_date: today,
+          completed_at: status === 'done' ? new Date().toISOString() : null,
+        },
+      });
+      upsertTask(created);
+      setPlan((current) => {
+        if (!current?.quiz?.command_items) return current;
+        return {
+          ...current,
+          quiz: {
+            ...current.quiz,
+            command_items: current.quiz.command_items.map((commandItem) =>
+              commandItem.id === item.id
+                ? { ...commandItem, detail: `${commandItem.detail} - ${status}` }
+                : commandItem,
+            ),
+          },
+        };
+      });
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   function revealAnswer() {
     if (!quiz[quizIndex]) return;
     setAnswerRevealed(true);
@@ -1407,9 +1528,68 @@ function App() {
           active: true,
         },
       });
+      await requestJson<FocusArea>(`/api/focus-areas/${topic.id}`, {
+        method: 'PATCH',
+        body: {
+          group: newFocusGroup,
+          priority: Math.max(1, Math.min(5, Number(newTopicPriority) || 3)),
+          self_rated_weakness: Math.max(1, Math.min(5, Number(newFocusWeakness) || 3)),
+          active: true,
+        },
+      });
       setNewTopicName('');
+      setNewFocusGroup('secondary');
+      setNewFocusWeakness(3);
       setTargetTopicId(topic.id);
       await loadData();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function updateFocusAreaRow(area: FocusArea, patch: Partial<FocusArea>) {
+    setSaving(true);
+    try {
+      const updated = await requestJson<FocusArea>(`/api/focus-areas/${area.topic_id}`, {
+        method: 'PATCH',
+        body: patch,
+      });
+      setFocusAreas((current) =>
+        current.map((item) => (item.topic_id === updated.topic_id ? updated : item)),
+      );
+      if (patch.priority !== undefined || patch.active !== undefined || patch.name !== undefined) {
+        setTopics((current) =>
+          current.map((topic) =>
+            topic.id === updated.topic_id
+              ? {
+                  ...topic,
+                  name: updated.name,
+                  priority_weight: updated.priority,
+                  active: updated.active,
+                }
+              : topic,
+          ),
+        );
+      }
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function saveStartupDeadline() {
+    setSaving(true);
+    try {
+      const saved = await requestJson<StartupDeadline>('/api/settings/startup-deadline', {
+        method: 'PATCH',
+        body: startupDeadline,
+      });
+      setStartupDeadline(saved);
+      setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1457,7 +1637,7 @@ function App() {
   function saveSettings() {
     const nextPassword = settingsDraft.appPassword.trim();
     if (!isHeaderSafe(nextPassword)) {
-      setError('That password has unsupported characters. Type Galloran@1234 directly.');
+      setError('That password has unsupported characters. Type the app password directly.');
       return;
     }
     const nextApiBase =
@@ -1488,9 +1668,12 @@ function App() {
   const trainingTasks = tasks.filter(taskIsTraining);
   const todayWorkTasks = todayPlannedTasks(workTasks);
   const todayAdminTasks = todayPlannedAdminTasks(adminTasks);
+  const plannedQuizMix = plan?.quiz?.topics ? Object.entries(plan.quiz.topics) : [];
   const quizTargetText = quizMix.length
     ? quizMix.map(([name, count]) => `${name} ${count}`).join(', ')
-    : 'DDIA 7, Chinese 13';
+    : plannedQuizMix.length
+      ? plannedQuizMix.map(([name, count]) => `${name} ${count}`).join(', ')
+      : 'Adaptive daily queue';
   const taskById = new Map(tasks.map((task) => [task.id, task]));
   const commandItems = (plan?.quiz?.command_items || [])
     .map((item) => {
@@ -1504,6 +1687,7 @@ function App() {
         detail: item.id === 'quiz' ? quizTargetText : statusDetail || item.detail,
         task,
         focusAction: Boolean(item.focus_action),
+        morningStudyAction: Boolean(item.morning_study_action),
       };
     })
     .filter((item) => !item.task_id || item.task);
@@ -1522,6 +1706,7 @@ function App() {
     .filter((bucket) => bucket.topics.length);
 
   function renderToday() {
+    const isSunday = new Date(`${today}T12:00:00`).getDay() === 0;
     return (
       <div className="page-stack">
         <Card tone="hero" className="command-card">
@@ -1554,18 +1739,30 @@ function App() {
                     <strong>{item.title}</strong>
                     <span>{item.detail}</span>
                   </div>
-                  {item.task || item.focusAction ? (
+                  {item.task || item.focusAction || item.morningStudyAction ? (
                     <div className="daily-order-actions">
                       <Button
                         size="sm"
-                        onClick={() => (item.task ? updateTaskStatus(item.task, 'done') : markMainFocus('done'))}
+                        onClick={() =>
+                          item.task
+                            ? updateTaskStatus(item.task, 'done')
+                            : item.morningStudyAction
+                              ? markMorningStudy(item, 'done')
+                              : markMainFocus('done')
+                        }
                         disabled={saving}
                       >
                         Done
                       </Button>
                       <Button
                         size="sm"
-                        onClick={() => (item.task ? updateTaskStatus(item.task, 'missed') : markMainFocus('missed'))}
+                        onClick={() =>
+                          item.task
+                            ? updateTaskStatus(item.task, 'missed')
+                            : item.morningStudyAction
+                              ? markMorningStudy(item, 'missed')
+                              : markMainFocus('missed')
+                        }
                         disabled={saving}
                       >
                         Missed
@@ -1573,7 +1770,13 @@ function App() {
                       <Button
                         size="sm"
                         variant="ghost"
-                        onClick={() => (item.task ? updateTaskStatus(item.task, 'skipped') : markMainFocus('skipped'))}
+                        onClick={() =>
+                          item.task
+                            ? updateTaskStatus(item.task, 'skipped')
+                            : item.morningStudyAction
+                              ? markMorningStudy(item, 'skipped')
+                              : markMainFocus('skipped')
+                        }
                         disabled={saving}
                       >
                         Skip
@@ -1619,6 +1822,15 @@ function App() {
             {loading ? <span className="muted">Refreshing...</span> : null}
           </div>
         </Card>
+
+        {isSunday ? (
+          <Card tone="muted" className="weekly-review-banner">
+            <SectionHeader eyebrow="Weekly Review" title="Available when you have a minute" />
+            <p className="muted">
+              Update weakness ratings, clean up duplicate admin tasks, and decide whether a startup deliverable matters next week.
+            </p>
+          </Card>
+        ) : null}
 
         <div className="two-column">
           <Card>
@@ -1783,13 +1995,15 @@ function App() {
     const choices = getChoices(question);
     const sourceCitation = getSourceCitation(question) || source?.source_ref || '';
     const complete = quiz.length > 0 && quizIndex >= quiz.length;
+    const plannedCount = plan?.quiz?.count || quiz.length;
+    const plannedLabel = plan?.quiz?.label || `${plannedCount || 'Adaptive'} questions, Chinese-biased`;
 
     return (
       <div className="page-stack narrow">
         <Card>
           <SectionHeader
             eyebrow="Daily queue"
-            title="10 DDIA + 10 Chinese"
+            title={`Today's quiz: ${plannedCount || 0} questions`}
             action={
               <Button
                 size="sm"
@@ -1805,6 +2019,7 @@ function App() {
               </Button>
             }
           />
+          <p className="muted">{plannedLabel}</p>
           <div className="quiz-summary">
             <div className="topic-mix">
               {quizMix.length ? (
@@ -1814,10 +2029,11 @@ function App() {
                   </Badge>
                 ))
               ) : (
-                <>
-                  <Badge tone="neutral">DDIA 10</Badge>
-                  <Badge tone="neutral">Chinese 10</Badge>
-                </>
+                plannedQuizMix.map(([name, count]) => (
+                  <Badge key={name} tone="neutral">
+                    {name} {count}
+                  </Badge>
+                ))
               )}
             </div>
             <DdiaChapterSelector
@@ -2074,20 +2290,33 @@ function App() {
     );
   }
 
-  function renderTargets() {
+  function renderFocusAreas() {
     return (
       <div className="page-stack">
         <div className="two-column">
           <Card>
-            <SectionHeader eyebrow="New" title="Add topic" />
+            <SectionHeader eyebrow="New" title="Add Focus Area" />
             <div className="form-grid">
               <label>
-                Topic name
+                Name
                 <input
                   value={newTopicName}
                   onChange={(event) => setNewTopicName(event.target.value)}
-                  placeholder="Concurrency, Spanish, house chores"
+                  placeholder="Concurrency, Spanish, useful reading"
                 />
+              </label>
+              <label>
+                Group
+                <select
+                  value={newFocusGroup}
+                  onChange={(event) => setNewFocusGroup(event.target.value as FocusArea['group'])}
+                >
+                  {focusGroups.map((group) => (
+                    <option key={group.key} value={group.key}>
+                      {group.title}
+                    </option>
+                  ))}
+                </select>
               </label>
               <label>
                 Category
@@ -2109,67 +2338,110 @@ function App() {
                   onChange={(event) => setNewTopicPriority(Number(event.target.value))}
                 />
               </label>
+              <label>
+                Self-rated weakness
+                <input
+                  type="number"
+                  min="1"
+                  max="5"
+                  value={newFocusWeakness}
+                  onChange={(event) => setNewFocusWeakness(Number(event.target.value))}
+                />
+              </label>
             </div>
             <Button variant="primary" onClick={createTopicFromForm} disabled={saving || !newTopicName.trim()}>
-              Add topic
+              Add Focus Area
             </Button>
           </Card>
 
           <Card>
-            <SectionHeader eyebrow="Weekly" title="Add or update target" />
-            <div className="form-grid">
-              <label>
-                Topic
-                <select
-                  value={targetTopicId}
-                  onChange={(event) => setTargetTopicId(event.target.value ? Number(event.target.value) : '')}
-                >
-                  <option value="">Choose topic</option>
-                  {topics.map((topic) => (
-                    <option key={topic.id} value={topic.id}>
-                      {topic.name} ({displayCategory(topic.category)})
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Target type
-                <select value={targetType} onChange={(event) => setTargetType(event.target.value)}>
-                  {targetTypes.map((type) => (
-                    <option key={type} value={type}>
-                      {titleCase(type)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                Per week
-                <input
-                  type="number"
-                  min="0"
-                  value={targetValue}
-                  onChange={(event) => setTargetValue(Number(event.target.value))}
-                />
-              </label>
+            <SectionHeader eyebrow="How this works" title="No quota treadmill" />
+            <div className="settings-list">
+              <div>
+                <strong>Priority</strong>
+                <span>How important this area is right now.</span>
+              </div>
+              <div>
+                <strong>Weakness</strong>
+                <span>Your self-rating, blended with quiz performance when cards exist.</span>
+              </div>
+              <div>
+                <strong>Attention</strong>
+                <span>Raised when an area is stale or weak, without turning it into guilt math.</span>
+              </div>
             </div>
-            <Button variant="primary" onClick={saveTargetFromForm} disabled={saving || !targetTopicId}>
-              Save target
-            </Button>
           </Card>
         </div>
 
-        {topicBuckets.map((bucket) => (
-          <TargetBucket
-            key={bucket.key}
-            title={bucket.title}
-            bucketTopics={bucket.topics}
-            targets={targets}
-            tasks={tasks}
-            today={today}
-            onToggle={toggleTarget}
-            onEdit={editTarget}
-          />
-        ))}
+        {focusGroups.map((group) => {
+          const rows = focusAreas.filter((area) => area.group === group.key);
+          if (!rows.length) return null;
+          return (
+            <Card key={group.key}>
+              <SectionHeader eyebrow="Focus Areas" title={group.title} />
+              <div className="focus-area-grid">
+                {rows.map((area) => (
+                  <div className={area.needs_attention ? 'focus-area-card needs-attention' : 'focus-area-card'} key={area.topic_id}>
+                    <div className="target-top">
+                      <div>
+                        <strong>{area.name}</strong>
+                        <span>{displayCategory(area.category)} / {focusGroupTitle(area.group)}</span>
+                      </div>
+                      <Badge tone={area.active ? 'good' : 'neutral'}>{area.active ? 'Active' : 'Paused'}</Badge>
+                    </div>
+                    <div className="focus-metrics">
+                      <span>Last touched: {lastTouchedText(area)}</span>
+                      <span>Momentum: {titleCase(area.momentum)}</span>
+                      <span>Quiz weakness: {area.quiz_weakness ? `${area.quiz_weakness}/5` : 'No quiz signal yet'}</span>
+                      {area.needs_attention ? <Badge tone="warning">Needs attention</Badge> : <Badge tone="good">Steady</Badge>}
+                    </div>
+                    <div className="focus-edit-grid">
+                      <label>
+                        Group
+                        <select
+                          value={area.group}
+                          onChange={(event) =>
+                            updateFocusAreaRow(area, { group: event.target.value as FocusArea['group'] })
+                          }
+                        >
+                          {focusGroups.map((option) => (
+                            <option key={option.key} value={option.key}>
+                              {option.title}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <div>
+                        <span className="mini-label">Priority</span>
+                        <PriorityPoints
+                          value={area.priority}
+                          onChange={(priority) => updateFocusAreaRow(area, { priority })}
+                          compact
+                        />
+                      </div>
+                      <div>
+                        <span className="mini-label">Weakness</span>
+                        <PriorityPoints
+                          value={area.self_rated_weakness}
+                          onChange={(self_rated_weakness) => updateFocusAreaRow(area, { self_rated_weakness })}
+                          compact
+                        />
+                      </div>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant={area.active ? 'ghost' : 'primary'}
+                      onClick={() => updateFocusAreaRow(area, { active: !area.active })}
+                      disabled={saving}
+                    >
+                      {area.active ? 'Pause' : 'Activate'}
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          );
+        })}
       </div>
     );
   }
@@ -2302,7 +2574,7 @@ function App() {
           <div className="settings-list">
             <div>
               <strong>Quiz size</strong>
-              <span>Every day: 7 DDIA questions and 13 Chinese questions.</span>
+              <span>Adaptive: rough days get 5, normal days get 10, high-capacity days get 20.</span>
             </div>
             <div>
               <strong>DDIA chapter filter</strong>
@@ -2320,6 +2592,47 @@ function App() {
           </div>
           <Button onClick={generatePlan} disabled={saving}>
             Regenerate plan
+          </Button>
+        </Card>
+
+        <Card>
+          <SectionHeader eyebrow="Startup" title="Deadline exception" />
+          <div className="setup-block">
+            <label>Startup deadline active</label>
+            <SegmentedControl
+              value={startupDeadline.active ? 'yes' : 'no'}
+              options={[
+                { value: 'no', label: 'No' },
+                { value: 'yes', label: 'Yes' },
+              ]}
+              onChange={(value) => setStartupDeadline((current) => ({ ...current, active: value === 'yes' }))}
+            />
+          </div>
+          <label>
+            Deliverable
+            <input
+              value={startupDeadline.deliverable}
+              onChange={(event) =>
+                setStartupDeadline((current) => ({ ...current, deliverable: event.target.value }))
+              }
+              placeholder="Demo, memo, launch slice"
+            />
+          </label>
+          <label>
+            Due date
+            <input
+              type="date"
+              value={startupDeadline.due_date || ''}
+              onChange={(event) =>
+                setStartupDeadline((current) => ({ ...current, due_date: event.target.value || null }))
+              }
+            />
+          </label>
+          <p className="muted">
+            Startup only competes for Morning Study when this is active.
+          </p>
+          <Button variant="primary" onClick={saveStartupDeadline} disabled={saving}>
+            Save startup settings
           </Button>
         </Card>
       </div>
@@ -2390,7 +2703,7 @@ function App() {
         {activeTab === 'Today' ? renderToday() : null}
         {activeTab === 'Quiz' ? renderQuiz() : null}
         {activeTab === 'Tasks' ? renderTasks() : null}
-        {activeTab === 'Targets' ? renderTargets() : null}
+        {activeTab === 'Focus Areas' ? renderFocusAreas() : null}
         {activeTab === 'Settings' ? renderSettings() : null}
       </main>
     </div>

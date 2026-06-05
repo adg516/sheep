@@ -6,6 +6,7 @@ from app.db import normalize_database_url
 from app.main import coerce_ymd_date, daily_settings_payload
 from app.services.planner import classify_day, score_topic, generate_plan
 from app.services.quiz import select_today_questions
+from app.services.focus_areas import FOCUS_AREA_SETTINGS_KEY
 from app.services.import_mcq import import_mcq_jsonl
 
 def mk():
@@ -85,21 +86,37 @@ def test_quiz_keeps_some_topic_diversity():
     topic_ids=[q.topic_id for q in out]
     assert chinese.id in topic_ids
 
-def test_daily_quiz_targets_seven_ddia_and_thirteen_chinese():
-    s=mk(); ddia=Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5); chinese=Topic(name='Chinese',category=TopicCategory.language,priority_weight=4); other=Topic(name='Meditation',category=TopicCategory.health,priority_weight=3)
-    s.add(ddia); s.add(chinese); s.add(other); s.commit(); s.refresh(ddia); s.refresh(chinese); s.refresh(other)
+def test_daily_quiz_uses_generated_adaptive_mix():
+    s=mk()
+    ddia=Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5)
+    chinese=Topic(name='Chinese',category=TopicCategory.language,priority_weight=4)
+    ml=Topic(name='ML / LLMs',category=TopicCategory.professional,priority_weight=4)
+    leetcode=Topic(name='LeetCode',category=TopicCategory.professional,priority_weight=5)
+    hindi=Topic(name='Hindi',category=TopicCategory.language,priority_weight=2)
+    spanish=Topic(name='Spanish',category=TopicCategory.language,priority_weight=2)
+    other=Topic(name='Meditation',category=TopicCategory.health,priority_weight=3)
+    s.add(ddia); s.add(chinese); s.add(ml); s.add(leetcode); s.add(hindi); s.add(spanish); s.add(other); s.commit()
+    s.refresh(ddia); s.refresh(chinese); s.refresh(ml); s.refresh(leetcode); s.refresh(hindi); s.refresh(spanish); s.refresh(other)
     for i in range(12):
         s.add(Question(fact_id=i+1,topic_id=ddia.id,prompt=f'ddia {i}',correct_answer='a',acceptable_answers=['a'],explanation='e'))
     for i in range(15):
         s.add(Question(fact_id=100+i,topic_id=chinese.id,prompt=f'chinese {i}',correct_answer='a',acceptable_answers=['a'],explanation='e'))
+    for i in range(3):
+        s.add(Question(fact_id=200+i,topic_id=ml.id,prompt=f'ml {i}',correct_answer='a',acceptable_answers=['a'],explanation='e'))
+    for i in range(2):
+        s.add(Question(fact_id=300+i,topic_id=leetcode.id,prompt=f'lc {i}',correct_answer='a',acceptable_answers=['a'],explanation='e'))
+    s.add(Question(fact_id=400,topic_id=hindi.id,prompt='hindi',correct_answer='a',acceptable_answers=['a'],explanation='e'))
+    s.add(Question(fact_id=401,topic_id=spanish.id,prompt='spanish',correct_answer='a',acceptable_answers=['a'],explanation='e'))
     s.add(Question(fact_id=999,topic_id=other.id,prompt='other',correct_answer='a',acceptable_answers=['a'],explanation='e'))
+    s.add(DailyPlan(date=date.today(),day_type='open_day',main_focus={'topic':'DDIA'},quiz={'count':20,'topics':{'Chinese':10,'DDIA':4,'ML / LLMs':2,'LeetCode':1,'Hindi':1,'Spanish':1,'weakest':1}}))
     s.commit()
     out=select_today_questions(s,date.today())
     topic_ids=[q.topic_id for q in out]
     assert len(out)==20
-    assert topic_ids.count(ddia.id)==7
-    assert topic_ids.count(chinese.id)==13
-    assert other.id not in topic_ids
+    assert topic_ids.count(chinese.id)>=10
+    assert topic_ids.count(ddia.id)>=4
+    assert topic_ids.count(ml.id)>=2
+    assert topic_ids.count(leetcode.id)>=1
 
 def test_ddia_chapter_setting_filters_ddia_cards():
     s=mk(); ddia=Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5); chinese=Topic(name='Chinese',category=TopicCategory.language,priority_weight=4); s.add(ddia); s.add(chinese); s.commit(); s.refresh(ddia); s.refresh(chinese)
@@ -150,9 +167,83 @@ def test_generate_plan_snapshots_command_card_items():
     items=p.quiz['command_items']
     titles=[item['title'] for item in items]
 
+    assert items[0]['kind']=='morning-study'
     assert titles.index('migration code') < titles.index('Daily quiz') < titles.index('reimbursement') < titles.index('Lifting')
-    assert items[0]['task_id'] is not None
-    assert p.quiz['topics']=={'DDIA':7,'Chinese':13}
+    assert p.quiz['count']==5
+    assert p.quiz['topics']=={'Chinese':3,'DDIA':1,'weakest':1}
+
+def test_morning_study_appears_on_generated_plan():
+    s=mk(); s.add(Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5)); s.commit()
+    p=generate_plan(s,date(2026,5,23))
+    morning=p.quiz['command_items'][0]
+    assert morning['kind']=='morning-study'
+    assert morning['title']=='Morning Study'
+    assert morning['morning_study']['duration_minutes']==35
+
+def test_bad_sleep_downgrades_morning_study_to_light_review():
+    s=mk(); s.add(Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5)); s.add(DailyCheckIn(date=date(2026,5,23),sleep_quality=Quality.bad,soreness=Level.low,work_pressure=Level.low)); s.commit()
+    p=generate_plan(s,date(2026,5,23))
+    morning=p.quiz['command_items'][0]
+    assert morning['title']=='Morning Study - Light Review'
+    assert morning['morning_study']['duration_minutes']==15
+    assert p.quiz['count']==5
+
+def test_language_class_satisfies_morning_study():
+    s=mk(); s.add(Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5)); s.add(CalendarEvent(title='Chinese class',start_at=datetime(2026,5,25,19),end_at=datetime(2026,5,25,20),tags=['study'])); s.commit()
+    p=generate_plan(s,date(2026,5,25))
+    morning=p.quiz['command_items'][0]
+    assert morning['kind']=='morning-study'
+    assert 'satisfies' in morning['detail']
+    assert morning['morning_study']['satisfied_by_event_id'] is not None
+
+def test_missed_morning_study_does_not_carry_forward_as_duplicate():
+    s=mk(); ddia=Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5); s.add(ddia); s.commit(); s.refresh(ddia)
+    s.add(Task(title='Morning Study - DDIA',topic_id=ddia.id,description='morning_study',status=TaskStatus.missed,scheduled_date=date(2026,5,24)))
+    s.commit()
+    p=generate_plan(s,date(2026,5,25))
+    titles=[item['title'] for item in p.quiz['command_items']]
+    assert titles.count('Morning Study - DDIA')==0
+    assert titles[0].startswith('Morning Study')
+
+def test_morning_study_selection_uses_priority_staleness_and_weakness_not_quotas():
+    s=mk()
+    ddia=Topic(name='DDIA',category=TopicCategory.professional,priority_weight=1)
+    ml=Topic(name='ML / LLMs',category=TopicCategory.professional,priority_weight=5)
+    s.add(ddia); s.add(ml); s.commit(); s.refresh(ddia); s.refresh(ml)
+    s.add(WeeklyTarget(topic_id=ddia.id,target_type=TargetType.blocks,target_value=99,current_period_start=date(2026,5,18)))
+    s.add(AppSetting(key=FOCUS_AREA_SETTINGS_KEY,value={str(ddia.id):{'group':'core','self_rated_weakness':1},str(ml.id):{'group':'core','self_rated_weakness':5}}))
+    s.commit()
+    p=generate_plan(s,date(2026,5,25))
+    assert p.quiz['command_items'][0]['morning_study']['topic']=='ML / LLMs'
+
+def test_startup_competes_for_morning_study_only_with_active_deadline():
+    s=mk()
+    startup=Topic(name='Startup',category=TopicCategory.professional,priority_weight=5)
+    ddia=Topic(name='DDIA',category=TopicCategory.professional,priority_weight=1)
+    s.add(startup); s.add(ddia); s.commit(); s.refresh(startup); s.refresh(ddia)
+    p=generate_plan(s,date(2026,5,25))
+    assert p.quiz['command_items'][0]['morning_study']['topic']!='Startup'
+    s.add(AppSetting(key='startup_deadline',value={'active':True,'deliverable':'demo','due_date':'2026-05-31'})); s.commit()
+    p=generate_plan(s,date(2026,5,26))
+    assert p.quiz['command_items'][0]['morning_study']['topic']=='Startup'
+
+def test_quiz_count_is_adaptive_by_capacity():
+    s=mk(); s.add(Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5)); s.commit()
+    rough_date=date(2026,5,25)
+    s.add(DailyCheckIn(date=rough_date,sleep_quality=Quality.bad,soreness=Level.low,work_pressure=Level.low)); s.commit()
+    assert generate_plan(s,rough_date).quiz['count']==5
+    assert generate_plan(s,date(2026,5,26)).quiz['count']==10
+    assert generate_plan(s,date(2026,5,24)).quiz['count']==20
+
+def test_overloaded_command_card_shrinks_quiz_and_removes_secondary():
+    s=mk(); s.add(Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5)); s.add(Topic(name='LeetCode',category=TopicCategory.professional,priority_weight=4)); s.commit()
+    on_date=date(2026,5,24)
+    for i in range(3):
+        s.add(Task(title=f'work {i}',description='work_task',scheduled_date=on_date,sort_order=i))
+    s.commit()
+    p=generate_plan(s,on_date)
+    assert p.quiz['count']==5
+    assert p.secondary_focus is None
 
 def test_sunday_plan_surfaces_meal_prep():
     s=mk(); s.add(Topic(name='Meal prep',category=TopicCategory.admin,priority_weight=3)); s.add(Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5)); s.commit()

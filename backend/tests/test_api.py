@@ -231,6 +231,39 @@ def test_active_card_date_rejects_invalid_date(client, auth_headers):
     assert response.status_code == 400
 
 
+def test_focus_areas_expose_priority_and_self_rated_weakness(client, auth_headers, session):
+    topic = Topic(name="ML / LLMs", category=TopicCategory.professional, priority_weight=4)
+    session.add(topic)
+    session.commit()
+    session.refresh(topic)
+
+    patched = client.patch(
+        f"/api/focus-areas/{topic.id}",
+        headers=auth_headers,
+        json={"group": "core", "priority": 5, "self_rated_weakness": 4, "active": True},
+    )
+    listed = client.get("/api/focus-areas", headers=auth_headers)
+
+    assert patched.status_code == 200
+    assert patched.json()["priority"] == 5
+    assert patched.json()["self_rated_weakness"] == 4
+    row = next(item for item in listed.json() if item["topic_id"] == topic.id)
+    assert row["group"] == "core"
+    assert row["combined_weakness"] >= 4
+
+
+def test_startup_deadline_settings_round_trip(client, auth_headers):
+    response = client.patch(
+        "/api/settings/startup-deadline",
+        headers=auth_headers,
+        json={"active": True, "deliverable": "demo", "due_date": "2026-05-31"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"active": True, "deliverable": "demo", "due_date": "2026-05-31"}
+    assert client.get("/api/settings/startup-deadline", headers=auth_headers).json()["active"] is True
+
+
 def test_checkin_upserts_same_day_instead_of_duplicating(client, auth_headers, session):
     payload = {
         "date": "2026-05-25",
