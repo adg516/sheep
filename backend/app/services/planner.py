@@ -238,9 +238,27 @@ def morning_reason(row: dict, startup_deadline: dict) -> str:
     return "High priority morning momentum"
 
 
-def select_morning_study_area(session: Session, on_date: date, bad_sleep: bool) -> dict | None:
+def select_morning_study_area(
+    session: Session,
+    on_date: date,
+    bad_sleep: bool,
+    preferred_topic: str | None = None,
+) -> dict | None:
     rows = focus_area_rows(session, on_date)
     startup_deadline = get_startup_deadline(session)
+    preferred_key = (preferred_topic or "").strip().lower()
+    if startup_deadline.get("active") and preferred_key != "startup":
+        preferred_key = ""
+    if preferred_key:
+        for row in rows:
+            name_key = row["name"].lower()
+            if name_key != preferred_key or not row["active"]:
+                continue
+            if name_key == "startup" and not startup_deadline.get("active"):
+                continue
+            if name_key in MORNING_STUDY_ELIGIBLE or name_key == "startup":
+                return {**row, "reason": "Today's main study focus"}
+
     scored = []
     for row in rows:
         name_key = row["name"].lower()
@@ -272,6 +290,7 @@ def morning_study_item(
     on_date: date,
     checkin: DailyCheckIn | None,
     events: list[CalendarEvent],
+    preferred_topic: str | None = None,
 ) -> dict:
     class_event = language_study_event(events)
     if class_event:
@@ -292,7 +311,7 @@ def morning_study_item(
         }
 
     bad_sleep = bool(checkin and checkin.sleep_quality.value == "bad")
-    selected = select_morning_study_area(session, on_date, bad_sleep) or {
+    selected = select_morning_study_area(session, on_date, bad_sleep, preferred_topic) or {
         "topic_id": None,
         "name": "Chinese",
         "reason": "Default light study anchor",
@@ -462,7 +481,7 @@ def generate_plan(session: Session, on_date: date):
     )
     main = focus_payload(ranked[0][0], ranked[0][1], on_date, has_bjj) if ranked else {}
     secondary = focus_payload(ranked[1][0], ranked[1][1], on_date, has_bjj) if len(ranked) > 1 else None
-    morning = morning_study_item(session, on_date, checkin, events)
+    morning = morning_study_item(session, on_date, checkin, events, main.get("topic"))
     context = collect_command_context(session, on_date, events, topics)
     load = weighted_load(context, morning)
     capacity = determine_quiz_capacity(day_type, checkin, load, on_date)

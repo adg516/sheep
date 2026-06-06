@@ -180,6 +180,18 @@ def test_morning_study_appears_on_generated_plan():
     assert morning['title']=='Morning Study'
     assert morning['morning_study']['duration_minutes']==35
 
+def test_ddia_main_focus_collapses_into_morning_study():
+    s=mk()
+    ddia=Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5)
+    leetcode=Topic(name='LeetCode',category=TopicCategory.professional,priority_weight=5)
+    s.add(ddia); s.add(leetcode); s.commit()
+    p=generate_plan(s,date(2026,6,6))
+    items=p.quiz['command_items']
+    assert p.main_focus['topic']=='DDIA'
+    assert items[0]['kind']=='morning-study'
+    assert items[0]['morning_study']['topic']=='DDIA'
+    assert [item['title'] for item in items].count('DDIA')==0
+
 def test_bad_sleep_downgrades_morning_study_to_light_review():
     s=mk(); s.add(Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5)); s.add(DailyCheckIn(date=date(2026,5,23),sleep_quality=Quality.bad,soreness=Level.low,work_pressure=Level.low)); s.commit()
     p=generate_plan(s,date(2026,5,23))
