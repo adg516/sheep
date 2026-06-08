@@ -21,7 +21,7 @@ You shared an OpenAI key in chat. Rotate/revoke it immediately in the OpenAI das
 - **Frontend**: React + Vite + TypeScript (`frontend`)
 - **Planner**: deterministic scoring for day type, Morning Study, staleness, weakness, missed recency, and weighted daily load
 - **Focus Areas**: priority + self-rated weakness + quiz weakness + last-touch signals, grouped as Core/Secondary/Exploration
-- **Quiz**: adaptive 5/10/20 question sessions using due + weakness + importance + focus + randomness, with BJJ excluded
+- **Quiz**: adaptive 5/10/20 tap-answer sessions using due + weakness + importance + focus + randomness, with BJJ and free-text-only cards excluded from normal daily quiz
 - **LLM adapter**: mock by default, OpenAI adapter when `OPENAI_API_KEY` is set
 - **Calendar**: manual events + google placeholder via `source=google`
 
@@ -44,6 +44,14 @@ python import_mcq_jsonl.py "C:\Users\megab\Downloads\ddia2_mcq_all_chapters_v2.j
 ```
 
 The importer expects one JSON object per line. Each object should include `question`, `choices`, `correct_choice`, `answer`, and source metadata such as `id`, `chapter`, `section`, `difficulty`, and `tags`.
+
+### Import Enriched Chinese Notes JSONL
+```bash
+cd backend
+python import_chinese_notes_jsonl.py "C:\Users\megab\Downloads\chinese_notes_quiz_questions_enriched.jsonl"
+```
+
+`chinese_notes_quiz_questions_enriched.jsonl` supersedes the older Chinese quiz JSONL. The command uses the current backend environment (`DATABASE_URL`, `APP_PASSWORD` is not needed for the local script) and upserts by each row's `id`, so running it twice does not duplicate questions. Imported rows attach to the `Chinese Notes` topic/deck and preserve `source_pages`, `category`, `tags`, `difficulty`, `context_zh`, `context_pinyin`, `vocab_breakdown`, and `grammar_breakdown` in question metadata.
 
 ### Frontend
 ```bash

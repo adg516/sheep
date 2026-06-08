@@ -15,9 +15,9 @@ from app.services.focus_areas import (
     update_focus_area,
     update_startup_deadline,
 )
-from app.services.import_mcq import import_mcq_jsonl_text
+from app.services.import_mcq import import_chinese_notes_jsonl_text, import_mcq_jsonl_text
 from app.services.planner import generate_plan
-from app.services.quiz import DDIA_CHAPTER_SETTING_KEY, apply_review, select_today_questions
+from app.services.quiz import DDIA_CHAPTER_SETTING_KEY, apply_review, select_today_questions, serialize_quiz_question
 
 
 app = FastAPI(title="Command Card")
@@ -54,6 +54,11 @@ class ImportJsonlPayload(BaseModel):
     topic_name: str = "Chinese"
     source_title: str = "Imported MCQ JSONL"
     source_ref: str = "api-import"
+    update_existing: bool = True
+
+
+class ImportChineseNotesPayload(BaseModel):
+    text: str
     update_existing: bool = True
 
 
@@ -401,7 +406,8 @@ def generate_questions(item_id: int, session: Session = Depends(get_session)):
 
 @app.get("/api/quiz/today", dependencies=api_auth)
 def quiz_today(date: str, session: Session = Depends(get_session)):
-    return select_today_questions(session, datetime.strptime(date, "%Y-%m-%d").date())
+    questions = select_today_questions(session, datetime.strptime(date, "%Y-%m-%d").date())
+    return [serialize_quiz_question(question) for question in questions]
 
 
 @app.get("/api/settings/ddia-chapters", dependencies=api_auth)
@@ -508,6 +514,20 @@ def import_mcq_jsonl(payload: ImportJsonlPayload, session: Session = Depends(get
             topic_name=payload.topic_name,
             source_title=payload.source_title,
             source_ref=payload.source_ref,
+            update_existing=payload.update_existing,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    session.commit()
+    return summary
+
+
+@app.post("/api/import/chinese-notes-jsonl", dependencies=api_auth)
+def import_chinese_notes_jsonl(payload: ImportChineseNotesPayload, session: Session = Depends(get_session)):
+    try:
+        summary = import_chinese_notes_jsonl_text(
+            session,
+            payload.text,
             update_existing=payload.update_existing,
         )
     except ValueError as exc:

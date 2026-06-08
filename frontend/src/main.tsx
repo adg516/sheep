@@ -66,6 +66,8 @@ type Choice = {
   text: string;
 };
 
+type QuizDisplayMode = 'multiple_choice' | 'true_false' | 'reveal_only';
+
 type Fact = {
   id: number;
   source_id: number;
@@ -86,7 +88,10 @@ type Question = {
   acceptable_answers: string[];
   distractors?: string[] | null;
   choices?: Choice[];
+  render_choices?: Choice[];
   correct_choice?: string | null;
+  display_mode?: QuizDisplayMode;
+  answer_type_label?: string;
   metadata_json?: Record<string, any>;
   explanation: string;
   active: boolean;
@@ -97,6 +102,7 @@ type CommandCardItem = {
   title: string;
   detail: string;
   kind: string;
+  event_id?: number | null;
   task_id?: number | null;
   focus_action?: boolean;
   morning_study_action?: boolean;
@@ -266,6 +272,7 @@ function displayCategory(value?: string) {
 
 function getChoices(question?: Question): Choice[] {
   if (!question) return [];
+  if (question.render_choices?.length) return question.render_choices;
   if (question.choices?.length) return question.choices;
   if (question.distractors?.length) {
     return [question.correct_answer, ...question.distractors].map((text, index) => ({
@@ -274,6 +281,24 @@ function getChoices(question?: Question): Choice[] {
     }));
   }
   return [];
+}
+
+function getDisplayMode(question?: Question): QuizDisplayMode {
+  if (!question) return 'reveal_only';
+  if (question.display_mode) return question.display_mode;
+  if (question.question_type === 'true_false') return 'true_false';
+  if (getChoices(question).length) return 'multiple_choice';
+  const answer = normalizedAnswer(question.correct_answer || '');
+  if (answer === 'true' || answer === 'false') return 'true_false';
+  return 'reveal_only';
+}
+
+function answerTypeLabel(question?: Question) {
+  if (question?.answer_type_label) return question.answer_type_label;
+  const mode = getDisplayMode(question);
+  if (mode === 'multiple_choice') return 'Multiple choice';
+  if (mode === 'true_false') return 'True/False';
+  return 'Reveal-only';
 }
 
 function normalizedAnswer(value: string) {
@@ -299,6 +324,14 @@ function isAnswerCorrect(question: Question, userAnswer: string) {
   if (question.correct_choice && normalized === normalizedAnswer(question.correct_choice)) return true;
   const accepted = [question.correct_answer, ...(question.acceptable_answers || [])].map(normalizedAnswer);
   return accepted.includes(normalized);
+}
+
+function correctAnswerText(question: Question) {
+  const choice = getChoices(question).find((item) => normalizedAnswer(item.label) === normalizedAnswer(question.correct_choice || ''));
+  if (choice && !['true', 'false'].includes(normalizedAnswer(choice.label))) {
+    return `${choice.label}. ${choice.text}`;
+  }
+  return choice?.text || question.correct_answer;
 }
 
 function formatRange(
@@ -337,7 +370,14 @@ function getSourceCitation(question?: Question) {
     'PDF p.',
     'PDF pp.',
   );
+  const sourcePages = Array.isArray(metadata.source_pages)
+    ? metadata.source_pages
+        .map((page: unknown) => Number(page))
+        .filter((page: number) => Number.isFinite(page))
+    : [];
   if (bookPages) details.push(bookPages);
+  if (!bookPages && sourcePages.length === 1) details.push(`p. ${sourcePages[0]}`);
+  if (!bookPages && sourcePages.length > 1) details.push(`pp. ${sourcePages.join(', ')}`);
   if (pdfPages) details.push(`(${pdfPages})`);
 
   if (!sourceName && !details.length) return '';
@@ -884,6 +924,27 @@ function App() {
     return task.description === 'work_task' || topicCategory(task) === 'professional' || (!task.topic_id && !taskIsAdmin(task));
   }
 
+  function eventCommandKind(event: CalendarEvent) {
+    const title = event.title.toLowerCase();
+    const tags = event.tags || [];
+    if (tags.includes('training') || /bjj|lifting|train/.test(title)) return 'training';
+    if (tags.includes('study') || title.includes('chinese')) return 'study';
+    if (tags.includes('social') || /social|friends|dinner|party|hangout|date/.test(title)) return 'social';
+    return '';
+  }
+
+  function eventToCommandItem(event: CalendarEvent): CommandCardItem | null {
+    const kind = eventCommandKind(event);
+    if (!kind) return null;
+    return {
+      id: `event-${event.id}`,
+      event_id: event.id,
+      kind,
+      title: event.title,
+      detail: formatTime(event.start_at),
+    };
+  }
+
   function orderedTasks(nextTasks: Task[]) {
     return nextTasks
       .slice()
@@ -1088,31 +1149,34 @@ function App() {
         },
       });
 
-      const trainingTitle = {
-        none: '',
-        bjj: 'BJJ',
-        lifting: 'Lifting',
-        both: 'BJJ + Lifting',
-        other: 'Training',
-      }[setup.training];
-
-      if (trainingTitle) {
-        const normalized = trainingTitle.toLowerCase();
-        const alreadyExists = events.some((event) => event.title.toLowerCase() === normalized);
-        if (!alreadyExists) {
-          const late = setup.training === 'bjj' || setup.training === 'both';
-          await requestJson<CalendarEvent>('/api/calendar/events/manual', {
-            method: 'POST',
-            body: {
-              title: trainingTitle,
-              start_at: `${today}T${late ? '20:30:00' : '18:00:00'}`,
-              end_at: `${today}T${late ? '22:00:00' : '19:00:00'}`,
-              source: 'manual',
-              tags: ['training'],
-            },
-          });
-        }
-      }
+      await syncSetupEvent({
+        enabled: false,
+        title: 'BJJ + Lifting',
+        start: '18:00:00',
+        end: '22:00:00',
+        tags: ['training'],
+      });
+      await syncSetupEvent({
+        enabled: setup.training === 'bjj' || setup.training === 'both',
+        title: 'BJJ',
+        start: '20:30:00',
+        end: '22:00:00',
+        tags: ['training'],
+      });
+      await syncSetupEvent({
+        enabled: setup.training === 'lifting' || setup.training === 'both',
+        title: 'Lifting',
+        start: '18:00:00',
+        end: '19:00:00',
+        tags: ['training'],
+      });
+      await syncSetupEvent({
+        enabled: setup.training === 'other',
+        title: 'Training',
+        start: '18:00:00',
+        end: '19:00:00',
+        tags: ['training'],
+      });
 
       await syncSetupEvent({
         enabled: setup.chinese_class === 'yes',
@@ -1325,6 +1389,15 @@ function App() {
   function revealAnswer() {
     if (!quiz[quizIndex]) return;
     setAnswerRevealed(true);
+  }
+
+  function selectChoiceAnswer(question: Question, choice: Choice) {
+    if (answerRevealed) return;
+    const selected = choice.label || choice.text;
+    setAnswer(selected);
+    setAnswerRevealed(true);
+    const correct = isAnswerCorrect(question, selected);
+    setQuizFeedback(correct ? 'Correct.' : 'Not quite.');
   }
 
   async function gradeQuestion(grade: Grade) {
@@ -1675,7 +1748,7 @@ function App() {
       ? plannedQuizMix.map(([name, count]) => `${name} ${count}`).join(', ')
       : 'Adaptive daily queue';
   const taskById = new Map(tasks.map((task) => [task.id, task]));
-  const commandItems = (plan?.quiz?.command_items || [])
+  const planCommandItems = (plan?.quiz?.command_items || [])
     .map((item) => {
       const task = item.task_id ? taskById.get(item.task_id) : undefined;
       const statusDetail =
@@ -1691,6 +1764,20 @@ function App() {
       };
     })
     .filter((item) => !item.task_id || item.task);
+  const representedEventKeys = new Set(
+    planCommandItems
+      .filter((item) => ['training', 'study', 'social'].includes(item.kind))
+      .map((item) => `${item.kind}:${item.title.toLowerCase()}`),
+  );
+  const missingEventItems = events
+    .map(eventToCommandItem)
+    .filter((item): item is CommandCardItem => Boolean(item))
+    .filter((item) => !representedEventKeys.has(`${item.kind}:${item.title.toLowerCase()}`))
+    .sort((a, b) => {
+      const order: Record<string, number> = { study: 1, training: 2, social: 3 };
+      return (order[a.kind] || 9) - (order[b.kind] || 9) || a.title.localeCompare(b.title);
+    });
+  const commandItems = [...planCommandItems, ...missingEventItems];
   const missedOrRecent = tasks
     .filter((task) => task.status === 'missed' || task.status === 'skipped' || task.scheduled_date === today)
     .slice()
@@ -1993,6 +2080,12 @@ function App() {
     const source = fact ? sourceById.get(fact.source_id) : undefined;
     const topic = question ? topicById.get(question.topic_id) : undefined;
     const choices = getChoices(question);
+    const displayMode = getDisplayMode(question);
+    const revealOnly = displayMode === 'reveal_only';
+    const metadata = question?.metadata_json || {};
+    const vocabBreakdown = Array.isArray(metadata.vocab_breakdown) ? metadata.vocab_breakdown : [];
+    const grammarBreakdown = Array.isArray(metadata.grammar_breakdown) ? metadata.grammar_breakdown : [];
+    const selectedCorrect = question && answerRevealed ? isAnswerCorrect(question, answer) : null;
     const sourceCitation = getSourceCitation(question) || source?.source_ref || '';
     const complete = quiz.length > 0 && quizIndex >= quiz.length;
     const plannedCount = plan?.quiz?.count || quiz.length;
@@ -2060,6 +2153,7 @@ function App() {
                 <>
                   <div className="badge-row quiz-meta">
                     <Badge tone="accent">{topic?.name || 'Topic'}</Badge>
+                    <Badge tone={displayMode === 'reveal_only' ? 'warning' : 'neutral'}>{answerTypeLabel(question)}</Badge>
                     {fact?.tags?.map((tag) => (
                       <Badge key={tag}>{tag}</Badge>
                     ))}
@@ -2070,7 +2164,14 @@ function App() {
                     <p>{question.prompt}</p>
                   </div>
 
-                  {choices.length ? (
+                  {(metadata.context_zh || metadata.context_pinyin) ? (
+                    <div className="mandarin-context">
+                      {metadata.context_zh ? <p className="context-zh">{metadata.context_zh}</p> : null}
+                      {metadata.context_pinyin ? <p className="context-pinyin">{metadata.context_pinyin}</p> : null}
+                    </div>
+                  ) : null}
+
+                  {choices.length && !revealOnly ? (
                     <div className="choice-list" role="radiogroup" aria-label="Answer choices">
                       {choices.map((choice) => {
                         const selected =
@@ -2092,7 +2193,7 @@ function App() {
                             ]
                               .filter(Boolean)
                               .join(' ')}
-                            onClick={() => setAnswer(choice.label)}
+                            onClick={() => selectChoiceAnswer(question, choice)}
                             disabled={answerRevealed}
                             role="radio"
                             aria-checked={selected}
@@ -2104,29 +2205,17 @@ function App() {
                       })}
                     </div>
                   ) : (
-                    <>
-                      <label className="field-label" htmlFor="quiz-answer">
-                        Your answer
-                      </label>
-                      <textarea
-                        id="quiz-answer"
-                        value={answer}
-                        onChange={(event) => setAnswer(event.target.value)}
-                        onKeyDown={(event) => {
-                          if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-                            event.preventDefault();
-                            revealAnswer();
-                          }
-                        }}
-                        placeholder="Answer from memory. Cmd/Ctrl+Enter reveals the answer."
-                      />
-                    </>
+                    <div className="reveal-only-panel">
+                      <p>This legacy card has no saved options. Reveal it, then self-grade.</p>
+                    </div>
                   )}
 
                   <div className="button-row">
-                    <Button variant="primary" onClick={revealAnswer} disabled={answerRevealed || (choices.length > 0 && !answer)}>
-                      Submit
-                    </Button>
+                    {revealOnly ? (
+                      <Button variant="primary" onClick={revealAnswer} disabled={answerRevealed}>
+                        Reveal
+                      </Button>
+                    ) : null}
                     <Button variant="ghost" onClick={moveToNextQuestion}>
                       Skip
                     </Button>
@@ -2134,12 +2223,20 @@ function App() {
 
                   {answerRevealed ? (
                     <div className="answer-panel">
+                      {selectedCorrect !== null ? (
+                        <div className={selectedCorrect ? 'answer-result correct' : 'answer-result incorrect'}>
+                          <span>{selectedCorrect ? 'Correct' : 'Not quite'}</span>
+                        </div>
+                      ) : null}
+                      {answer ? (
+                        <div>
+                          <span className="mini-label">Selected answer</span>
+                          <p>{answer}</p>
+                        </div>
+                      ) : null}
                       <div>
                         <span className="mini-label">Correct answer</span>
-                        <p>
-                          {question.correct_choice ? `${question.correct_choice}. ` : ''}
-                          {question.correct_answer}
-                        </p>
+                        <p>{correctAnswerText(question)}</p>
                       </div>
                       <div>
                         <span className="mini-label">Explanation</span>
@@ -2159,6 +2256,41 @@ function App() {
                             : 'Selected by due date, weakness, importance, and review rotation.'}
                         </p>
                       </div>
+                      {vocabBreakdown.length ? (
+                        <div className="breakdown-section">
+                          <span className="mini-label">Vocab breakdown</span>
+                          <div className="vocab-list">
+                            {vocabBreakdown.map((item: any, index: number) => (
+                              <div key={`${item.zh || item.english || index}`} className="vocab-item">
+                                <p>
+                                  <strong>{item.zh}</strong>
+                                  {item.pinyin ? <span>{item.pinyin}</span> : null}
+                                  {item.english ? <em>{item.english}</em> : null}
+                                </p>
+                                {item.note ? <small>{item.note}</small> : null}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ) : null}
+                      {grammarBreakdown.length ? (
+                        <div className="breakdown-section">
+                          <span className="mini-label">Grammar breakdown</span>
+                          <div className="grammar-list">
+                            {grammarBreakdown.map((item: any, index: number) => (
+                              <div key={`${item.pattern || index}`} className="grammar-item">
+                                {item.pattern ? <p><strong>Pattern:</strong> {item.pattern}</p> : null}
+                                {item.meaning ? <p><strong>Meaning:</strong> {item.meaning}</p> : null}
+                                {(item.example_zh || item.example_pinyin || item.example_english) ? (
+                                  <p className="grammar-example">
+                                    {[item.example_zh, item.example_pinyin, item.example_english].filter(Boolean).join(' / ')}
+                                  </p>
+                                ) : null}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ) : null}
                       {quizFeedback ? <p className="muted">{quizFeedback}</p> : null}
                       <div className="grade-grid">
                         {(['again', 'hard', 'good', 'easy'] as Grade[]).map((grade, index) => (

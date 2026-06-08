@@ -1,18 +1,33 @@
 from datetime import datetime, date, timedelta
 import json
+import pytest
 from sqlmodel import SQLModel, Session, create_engine, select
 from app.models import *
 from app.db import normalize_database_url
 from app.main import coerce_ymd_date, daily_settings_payload
 from app.services.planner import classify_day, score_topic, generate_plan
-from app.services.quiz import select_today_questions
+from app.services.quiz import question_display_mode, quiz_render_choices, select_today_questions
 from app.services.focus_areas import FOCUS_AREA_SETTINGS_KEY
-from app.services.import_mcq import import_mcq_jsonl
+from app.services.import_mcq import import_chinese_notes_jsonl, import_mcq_jsonl
 
 def mk():
     e=create_engine('sqlite://', connect_args={'check_same_thread':False})
     SQLModel.metadata.create_all(e)
     return Session(e)
+
+def mcq(fact_id:int, topic_id:int, prompt:str, answer:str='a', **kwargs):
+    return Question(
+        fact_id=fact_id,
+        topic_id=topic_id,
+        question_type=QuestionType.multiple_choice,
+        prompt=prompt,
+        correct_answer=answer,
+        acceptable_answers=[answer,'A'],
+        choices=[{'label':'A','text':answer},{'label':'B','text':f'not {answer}'}],
+        correct_choice='A',
+        explanation=kwargs.pop('explanation','e'),
+        **kwargs,
+    )
 
 def test_day_classification():
     ev=[CalendarEvent(title='BJJ',start_at=datetime(2026,1,1,21),end_at=datetime(2026,1,1,22),tags=[])]
@@ -41,8 +56,8 @@ def test_task_priority_scoring():
 
 def test_quiz_prioritizes_overdue():
     s=mk(); t=Topic(name='A',category=TopicCategory.other,priority_weight=1); s.add(t); s.commit(); s.refresh(t)
-    q1=Question(fact_id=1,topic_id=t.id,prompt='p1',correct_answer='a',acceptable_answers=['a'],explanation='e')
-    q2=Question(fact_id=2,topic_id=t.id,prompt='p2',correct_answer='a',acceptable_answers=['a'],explanation='e')
+    q1=mcq(1,t.id,'p1')
+    q2=mcq(2,t.id,'p2')
     s.add(q1); s.add(q2); s.commit(); s.refresh(q1); s.refresh(q2)
     s.add(CardState(question_id=q1.id,next_due_at=datetime.utcnow()-timedelta(days=1),recent_accuracy=1.0))
     s.add(CardState(question_id=q2.id,next_due_at=datetime.utcnow()+timedelta(days=5),recent_accuracy=1.0)); s.commit()
@@ -51,8 +66,8 @@ def test_quiz_prioritizes_overdue():
 
 def test_quiz_prioritizes_weak_cards():
     s=mk(); t=Topic(name='A',category=TopicCategory.other,priority_weight=1); s.add(t); s.commit(); s.refresh(t)
-    q1=Question(fact_id=1,topic_id=t.id,prompt='p1',correct_answer='a',acceptable_answers=['a'],explanation='e')
-    q2=Question(fact_id=2,topic_id=t.id,prompt='p2',correct_answer='a',acceptable_answers=['a'],explanation='e')
+    q1=mcq(1,t.id,'p1')
+    q2=mcq(2,t.id,'p2')
     s.add(q1); s.add(q2); s.commit(); s.refresh(q1); s.refresh(q2)
     s.add(CardState(question_id=q1.id,recent_accuracy=0.2)); s.add(CardState(question_id=q2.id,recent_accuracy=0.95)); s.commit()
     out=select_today_questions(s,date.today()); assert out[0].id==q1.id
@@ -60,7 +75,7 @@ def test_quiz_prioritizes_weak_cards():
 def test_quiz_selection_order_is_stable_for_same_day():
     s=mk(); t=Topic(name='A',category=TopicCategory.other,priority_weight=1); s.add(t); s.commit(); s.refresh(t)
     for i in range(8):
-        s.add(Question(fact_id=i+1,topic_id=t.id,prompt=f'p{i}',correct_answer='a',acceptable_answers=['a'],explanation='e'))
+        s.add(mcq(i+1,t.id,f'p{i}'))
     s.commit()
     first=[q.id for q in select_today_questions(s,date(2026,5,26))]
     second=[q.id for q in select_today_questions(s,date(2026,5,26))]
@@ -68,8 +83,8 @@ def test_quiz_selection_order_is_stable_for_same_day():
 
 def test_quiz_excludes_bjj_cards():
     s=mk(); bjj=Topic(name='BJJ',category=TopicCategory.training,priority_weight=5); ddia=Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5); s.add(bjj); s.add(ddia); s.commit(); s.refresh(bjj); s.refresh(ddia)
-    q1=Question(fact_id=1,topic_id=bjj.id,prompt='bjj',correct_answer='a',acceptable_answers=['a'],explanation='e')
-    q2=Question(fact_id=2,topic_id=ddia.id,prompt='ddia',correct_answer='a',acceptable_answers=['a'],explanation='e')
+    q1=mcq(1,bjj.id,'bjj')
+    q2=mcq(2,ddia.id,'ddia')
     s.add(q1); s.add(q2); s.commit(); s.refresh(q1); s.refresh(q2)
     s.add(CardState(question_id=q1.id,next_due_at=datetime.utcnow()-timedelta(days=3),recent_accuracy=0.0))
     s.add(CardState(question_id=q2.id,next_due_at=datetime.utcnow()+timedelta(days=3),recent_accuracy=1.0)); s.commit()
@@ -79,8 +94,8 @@ def test_quiz_excludes_bjj_cards():
 def test_quiz_keeps_some_topic_diversity():
     s=mk(); ddia=Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5); chinese=Topic(name='Chinese',category=TopicCategory.language,priority_weight=4); s.add(ddia); s.add(chinese); s.commit(); s.refresh(ddia); s.refresh(chinese)
     for i in range(5):
-        s.add(Question(fact_id=i+1,topic_id=ddia.id,prompt=f'ddia {i}',correct_answer='a',acceptable_answers=['a'],explanation='e'))
-    s.add(Question(fact_id=99,topic_id=chinese.id,prompt='chinese',correct_answer='a',acceptable_answers=['a'],explanation='e'))
+        s.add(mcq(i+1,ddia.id,f'ddia {i}'))
+    s.add(mcq(99,chinese.id,'chinese'))
     s.commit()
     out=select_today_questions(s,date.today())
     topic_ids=[q.topic_id for q in out]
@@ -98,16 +113,16 @@ def test_daily_quiz_uses_generated_adaptive_mix():
     s.add(ddia); s.add(chinese); s.add(ml); s.add(leetcode); s.add(hindi); s.add(spanish); s.add(other); s.commit()
     s.refresh(ddia); s.refresh(chinese); s.refresh(ml); s.refresh(leetcode); s.refresh(hindi); s.refresh(spanish); s.refresh(other)
     for i in range(12):
-        s.add(Question(fact_id=i+1,topic_id=ddia.id,prompt=f'ddia {i}',correct_answer='a',acceptable_answers=['a'],explanation='e'))
+        s.add(mcq(i+1,ddia.id,f'ddia {i}'))
     for i in range(15):
-        s.add(Question(fact_id=100+i,topic_id=chinese.id,prompt=f'chinese {i}',correct_answer='a',acceptable_answers=['a'],explanation='e'))
+        s.add(mcq(100+i,chinese.id,f'chinese {i}'))
     for i in range(3):
-        s.add(Question(fact_id=200+i,topic_id=ml.id,prompt=f'ml {i}',correct_answer='a',acceptable_answers=['a'],explanation='e'))
+        s.add(mcq(200+i,ml.id,f'ml {i}'))
     for i in range(2):
-        s.add(Question(fact_id=300+i,topic_id=leetcode.id,prompt=f'lc {i}',correct_answer='a',acceptable_answers=['a'],explanation='e'))
-    s.add(Question(fact_id=400,topic_id=hindi.id,prompt='hindi',correct_answer='a',acceptable_answers=['a'],explanation='e'))
-    s.add(Question(fact_id=401,topic_id=spanish.id,prompt='spanish',correct_answer='a',acceptable_answers=['a'],explanation='e'))
-    s.add(Question(fact_id=999,topic_id=other.id,prompt='other',correct_answer='a',acceptable_answers=['a'],explanation='e'))
+        s.add(mcq(300+i,leetcode.id,f'lc {i}'))
+    s.add(mcq(400,hindi.id,'hindi'))
+    s.add(mcq(401,spanish.id,'spanish'))
+    s.add(mcq(999,other.id,'other'))
     s.add(DailyPlan(date=date.today(),day_type='open_day',main_focus={'topic':'DDIA'},quiz={'count':20,'topics':{'Chinese':10,'DDIA':4,'ML / LLMs':2,'LeetCode':1,'Hindi':1,'Spanish':1,'weakest':1}}))
     s.commit()
     out=select_today_questions(s,date.today())
@@ -120,9 +135,9 @@ def test_daily_quiz_uses_generated_adaptive_mix():
 
 def test_ddia_chapter_setting_filters_ddia_cards():
     s=mk(); ddia=Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5); chinese=Topic(name='Chinese',category=TopicCategory.language,priority_weight=4); s.add(ddia); s.add(chinese); s.commit(); s.refresh(ddia); s.refresh(chinese)
-    q1=Question(fact_id=1,topic_id=ddia.id,prompt='chapter 1',correct_answer='a',acceptable_answers=['a'],metadata_json={'chapter':1},explanation='e')
-    q2=Question(fact_id=2,topic_id=ddia.id,prompt='chapter 2',correct_answer='a',acceptable_answers=['a'],metadata_json={'chapter':2},explanation='e')
-    q3=Question(fact_id=3,topic_id=chinese.id,prompt='chinese',correct_answer='a',acceptable_answers=['a'],explanation='e')
+    q1=mcq(1,ddia.id,'chapter 1',metadata_json={'chapter':1})
+    q2=mcq(2,ddia.id,'chapter 2',metadata_json={'chapter':2})
+    q3=mcq(3,chinese.id,'chinese')
     s.add(q1); s.add(q2); s.add(q3); s.add(AppSetting(key='ddia_chapters', value={'chapters':[2]})); s.commit()
     out=select_today_questions(s,date.today())
     prompts=[q.prompt for q in out]
@@ -171,6 +186,18 @@ def test_generate_plan_snapshots_command_card_items():
     assert titles.index('migration code') < titles.index('Daily quiz') < titles.index('reimbursement') < titles.index('Lifting')
     assert p.quiz['count']==5
     assert p.quiz['topics']=={'Chinese':3,'DDIA':1,'weakest':1}
+
+def test_generated_plan_includes_bjj_and_lifting_training_events():
+    s=mk(); s.add(Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5)); s.commit()
+    on_date=date(2026,6,8)
+    s.add(CalendarEvent(title='Lifting',start_at=datetime(2026,6,8,18),end_at=datetime(2026,6,8,19),tags=['training']))
+    s.add(CalendarEvent(title='BJJ',start_at=datetime(2026,6,8,20,30),end_at=datetime(2026,6,8,22),tags=['training']))
+    s.commit()
+    p=generate_plan(s,on_date)
+    items=p.quiz['command_items']
+    training_titles=[item['title'] for item in items if item['kind']=='training']
+    assert training_titles==['Lifting','BJJ']
+    assert p.day_type=='late_bjj_day'
 
 def test_morning_study_appears_on_generated_plan():
     s=mk(); s.add(Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5)); s.commit()
@@ -330,7 +357,7 @@ def test_import_mcq_jsonl_updates_existing_source_metadata(tmp_path):
     assert q.explanation=="Updated explanation."
     assert fact.explanation=="Updated explanation."
 
-def test_import_mcq_jsonl_supports_answer_index_and_context(tmp_path):
+def test_import_chinese_notes_jsonl_supports_answer_index_and_enriched_metadata(tmp_path):
     path=tmp_path/'chinese.jsonl'
     path.write_text(json.dumps({
         "id":"cn-notes-test-001",
@@ -345,18 +372,104 @@ def test_import_mcq_jsonl_supports_answer_index_and_context(tmp_path):
         "choices":["Hello","Goodbye","Thank you","Sorry"],
         "answer":"Hello",
         "answer_index":0,
-        "explanation":"Basic greeting."
+        "explanation":"Basic greeting.",
+        "vocab_breakdown":[{"zh":"\u4f60\u597d","pinyin":"n\u01d0 h\u01ceo","english":"hello","note":"Literally you good"}],
+        "grammar_breakdown":[{"pattern":"Noun + adjective","meaning":"Basic greeting shape","example_zh":"\u4f60\u597d","example_pinyin":"n\u01d0 h\u01ceo","example_english":"Hello"}],
     })+'\n', encoding='utf-8')
     s=mk()
-    summary=import_mcq_jsonl(s,path,topic_name='Chinese',source_title='Chinese Notes MCQ JSONL')
+    summary=import_chinese_notes_jsonl(s,path)
     s.commit()
     q=s.exec(select(Question)).first()
     fact=s.exec(select(AtomicFact)).first()
-    topic=s.exec(select(Topic).where(Topic.name=='Chinese')).first()
+    topic=s.exec(select(Topic).where(Topic.name=='Chinese Notes')).first()
     assert summary["created_questions"]==1
     assert topic.category==TopicCategory.language
-    assert q.prompt=="What does this mean? \u4f60\u597d (n\u01d0 h\u01ceo)"
+    assert q.prompt=="What does this mean?"
     assert q.correct_choice=="A"
     assert q.choices[0]["text"]=="Hello"
     assert q.metadata_json["category"]=="greetings"
+    assert q.metadata_json["context_zh"]=="\u4f60\u597d"
+    assert q.metadata_json["context_pinyin"]=="n\u01d0 h\u01ceo"
+    assert q.metadata_json["source_pages"]==[1]
+    assert q.metadata_json["answer_index"]==0
+    assert q.metadata_json["vocab_breakdown"][0]["english"]=="hello"
+    assert q.metadata_json["grammar_breakdown"][0]["example_english"]=="Hello"
     assert fact.difficulty==1
+
+def test_import_chinese_notes_jsonl_is_idempotent_by_external_id(tmp_path):
+    path=tmp_path/'chinese.jsonl'
+    first={
+        "id":"cn-notes-test-001",
+        "source_pages":[1],
+        "category":"greetings",
+        "tags":["vocab"],
+        "difficulty":1,
+        "question_type":"multiple_choice",
+        "question":"What does this mean?",
+        "context_zh":"\u4f60\u597d",
+        "context_pinyin":"n\u01d0 h\u01ceo",
+        "choices":["Hello","Goodbye"],
+        "answer":"Hello",
+        "answer_index":0,
+        "explanation":"Old",
+    }
+    path.write_text(json.dumps(first)+'\n', encoding='utf-8')
+    s=mk()
+    assert import_chinese_notes_jsonl(s,path)["created_questions"]==1
+    second={**first,"explanation":"Updated","choices":["Goodbye","Hello"],"answer_index":1}
+    path.write_text(json.dumps(second)+'\n', encoding='utf-8')
+    summary=import_chinese_notes_jsonl(s,path)
+    s.commit()
+    questions=s.exec(select(Question)).all()
+    assert summary["created_questions"]==0
+    assert summary["updated_existing"]==1
+    assert len(questions)==1
+    assert questions[0].correct_choice=="B"
+    assert questions[0].explanation=="Updated"
+
+def test_import_chinese_notes_jsonl_validates_required_fields(tmp_path):
+    path=tmp_path/'bad.jsonl'
+    path.write_text(json.dumps({
+        "id":"cn-bad",
+        "question":"Missing answer index",
+        "question_type":"multiple_choice",
+        "choices":["A","B"],
+        "answer":"A",
+    })+'\n', encoding='utf-8')
+    s=mk()
+    with pytest.raises(ValueError, match="answer_index"):
+        import_chinese_notes_jsonl(s,path)
+
+def test_free_text_only_questions_are_excluded_from_normal_daily_quiz():
+    s=mk(); topic=Topic(name='LeetCode',category=TopicCategory.professional,priority_weight=5); s.add(topic); s.commit(); s.refresh(topic)
+    s.add(Question(fact_id=1,topic_id=topic.id,prompt='Explain sliding window',correct_answer='Use two pointers',acceptable_answers=['Use two pointers'],explanation='e'))
+    s.add(mcq(2,topic.id,'Why is sliding window O(n)?'))
+    s.commit()
+    out=select_today_questions(s,date.today())
+    assert [q.prompt for q in out]==['Why is sliding window O(n)?']
+
+def test_multiple_choice_and_true_false_questions_are_renderable():
+    s=mk(); topic=Topic(name='A',category=TopicCategory.other,priority_weight=1); s.add(topic); s.commit(); s.refresh(topic)
+    multiple=mcq(1,topic.id,'pick one')
+    tf=Question(fact_id=2,topic_id=topic.id,question_type=QuestionType.true_false,prompt='The sky is blue.',correct_answer='True',acceptable_answers=['True'],correct_choice='True',explanation='e')
+    s.add(multiple); s.add(tf); s.commit()
+    out=select_today_questions(s,date.today())
+    modes=[question_display_mode(q) for q in out]
+    assert 'multiple_choice' in modes
+    assert 'true_false' in modes
+    assert quiz_render_choices(tf)==[{'label':'True','text':'True'},{'label':'False','text':'False'}]
+
+def test_quiz_fills_gracefully_when_targets_lack_eligible_inventory():
+    s=mk()
+    chinese=Topic(name='Chinese Notes',category=TopicCategory.language,priority_weight=4)
+    ddia=Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5)
+    s.add(chinese); s.add(ddia); s.commit(); s.refresh(chinese); s.refresh(ddia)
+    for i in range(3):
+        s.add(mcq(i+1,chinese.id,f'chinese {i}'))
+    for i in range(3):
+        s.add(mcq(100+i,ddia.id,f'ddia {i}'))
+    s.add(DailyPlan(date=date.today(),day_type='open_day',main_focus={'topic':'DDIA'},quiz={'count':10,'topics':{'Chinese':5,'DDIA':4,'weakest':1}}))
+    s.commit()
+    out=select_today_questions(s,date.today())
+    assert len(out)==6
+    assert {q.topic_id for q in out}=={chinese.id, ddia.id}

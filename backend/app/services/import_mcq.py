@@ -18,8 +18,11 @@ from app.models import (
 )
 
 
-CORE_KEYS = {"question", "choices", "correct_choice", "answer_index", "answer", "explanation"}
+CORE_KEYS = {"question", "choices", "correct_choice", "answer", "explanation"}
 DIFFICULTY = {"easy": 1, "medium": 2, "hard": 3}
+CHINESE_NOTES_TOPIC = "Chinese Notes"
+CHINESE_NOTES_SOURCE_TITLE = "Chinese Notes"
+CHINESE_NOTES_SOURCE_REF = "chinese_notes_quiz_questions_enriched.jsonl"
 
 
 def _require_text(record: dict[str, Any], key: str, line_no: int) -> str:
@@ -53,8 +56,11 @@ def _normalize_choices(raw_choices: Any, line_no: int) -> list[dict[str, str]]:
 def _resolve_correct_choice(record: dict[str, Any], choices: list[dict[str, str]], line_no: int) -> str:
     if record.get("correct_choice") is not None:
         correct_choice = _require_text(record, "correct_choice", line_no)
-    elif isinstance(record.get("answer_index"), int):
-        answer_index = record["answer_index"]
+    elif record.get("answer_index") is not None:
+        try:
+            answer_index = int(record["answer_index"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Line {line_no}: `answer_index` must be an integer") from exc
         if answer_index < 0 or answer_index >= len(choices):
             raise ValueError(f"Line {line_no}: `answer_index` is outside the choices list")
         correct_choice = choices[answer_index]["label"]
@@ -90,11 +96,7 @@ def _should_add_context(question: str) -> bool:
 
 
 def _prompt(record: dict[str, Any], line_no: int) -> str:
-    question = _require_text(record, "question", line_no)
-    context = _context_text(record)
-    if context and _should_add_context(question):
-        return f"{question} {context}"
-    return question
+    return _require_text(record, "question", line_no)
 
 
 def _metadata(record: dict[str, Any]) -> dict[str, Any]:
@@ -132,7 +134,7 @@ def _get_or_create_topic(session: Session, topic_name: str) -> Topic:
     if topic:
         return topic
 
-    category = TopicCategory.language if topic_name.lower() in {"chinese", "spanish", "hindi"} else TopicCategory.professional
+    category = TopicCategory.language if topic_name.lower() in {"chinese", "chinese notes", "mandarin", "spanish", "hindi"} else TopicCategory.professional
     priority = 4 if category == TopicCategory.language else 5
     topic = Topic(name=topic_name, category=category, priority_weight=priority)
     session.add(topic)
@@ -157,6 +159,24 @@ def _get_or_create_source(session: Session, topic_id: int, title: str, source_re
     session.add(source)
     session.flush()
     return source
+
+
+def _validate_chinese_notes_record(record: dict[str, Any], line_no: int) -> None:
+    _require_text(record, "id", line_no)
+    _require_text(record, "question", line_no)
+    _require_text(record, "answer", line_no)
+    qtype = str(record.get("question_type") or "multiple_choice").strip().lower()
+    if qtype not in {"multiple_choice", "true_false"}:
+        raise ValueError(f"Line {line_no}: Chinese Notes question_type must be multiple_choice or true_false")
+    if qtype == "multiple_choice":
+        _normalize_choices(record.get("choices"), line_no)
+        if record.get("answer_index") is None and record.get("correct_choice") is None:
+            raise ValueError(f"Line {line_no}: Chinese Notes rows need answer_index or correct_choice")
+
+    for key in ("vocab_breakdown", "grammar_breakdown"):
+        value = record.get(key, [])
+        if value is not None and not isinstance(value, list):
+            raise ValueError(f"Line {line_no}: `{key}` must be a list when present")
 
 
 def _iter_records(path: Path):
@@ -194,6 +214,7 @@ def import_mcq_records(
     source_title: str,
     source_ref: str,
     update_existing: bool = True,
+    validator=None,
 ) -> dict[str, int]:
     topic = _get_or_create_topic(session, topic_name)
     source = _get_or_create_source(session, topic.id, source_title, source_ref)
@@ -202,11 +223,15 @@ def import_mcq_records(
     updated = 0
 
     for line_no, record in records:
+        if validator:
+            validator(record, line_no)
         prompt = _prompt(record, line_no)
         answer = _require_text(record, "answer", line_no)
         choices = _normalize_choices(record.get("choices"), line_no)
         correct_choice = _resolve_correct_choice(record, choices, line_no)
         metadata = _metadata(record)
+        metadata.setdefault("source_title", source_title)
+        metadata.setdefault("source_ref", source_ref)
         external_id = str(record.get("id") or metadata.get("id") or f"{source_title}:{line_no}")
 
         existing = session.exec(select(Question).where(Question.external_id == external_id)).first()
@@ -291,6 +316,40 @@ def import_mcq_jsonl_text(
         source_title=source_title,
         source_ref=source_ref,
         update_existing=update_existing,
+    )
+
+
+def import_chinese_notes_jsonl_text(
+    session: Session,
+    text: str,
+    *,
+    update_existing: bool = True,
+) -> dict[str, int]:
+    return import_mcq_records(
+        session,
+        _iter_text_records(text),
+        topic_name=CHINESE_NOTES_TOPIC,
+        source_title=CHINESE_NOTES_SOURCE_TITLE,
+        source_ref=CHINESE_NOTES_SOURCE_REF,
+        update_existing=update_existing,
+        validator=_validate_chinese_notes_record,
+    )
+
+
+def import_chinese_notes_jsonl(
+    session: Session,
+    path: Path,
+    *,
+    update_existing: bool = True,
+) -> dict[str, int]:
+    return import_mcq_records(
+        session,
+        _iter_records(path),
+        topic_name=CHINESE_NOTES_TOPIC,
+        source_title=CHINESE_NOTES_SOURCE_TITLE,
+        source_ref=str(path),
+        update_existing=update_existing,
+        validator=_validate_chinese_notes_record,
     )
 
 

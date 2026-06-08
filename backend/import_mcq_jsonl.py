@@ -27,7 +27,7 @@ def main() -> None:
         session.commit()
 
     print(
-        "Imported {created_questions} questions; skipped {skipped_existing} existing questions.".format(
+        "Imported {created_questions} questions; updated {updated_existing}; skipped {skipped_existing} existing questions.".format(
             **summary
         )
     )

@@ -835,6 +835,31 @@ main {
   font-weight: 850;
 }
 
+.mandarin-context {
+  display: grid;
+  gap: 0.35rem;
+  border: 1px solid #d5dfeb;
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 0.9rem;
+  margin: 0 0 1rem;
+}
+
+.context-zh {
+  margin: 0;
+  color: #101827;
+  font-size: clamp(1.55rem, 5vw, 2.45rem);
+  font-weight: 950;
+  line-height: 1.25;
+}
+
+.context-pinyin {
+  margin: 0;
+  color: #64748b;
+  font-size: 1rem;
+  font-weight: 800;
+}
+
 .choice-list {
   display: grid;
   gap: 0.55rem;
@@ -889,6 +914,20 @@ main {
   background: #fef2f2;
 }
 
+.reveal-only-panel {
+  border: 1px dashed #cbd5e1;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #64748b;
+  padding: 0.9rem;
+  margin-bottom: 0.9rem;
+}
+
+.reveal-only-panel p {
+  margin: 0;
+  font-weight: 800;
+}
+
 .answer-panel {
   display: grid;
   gap: 0.9rem;
@@ -897,6 +936,85 @@ main {
   background: #ffffff;
   margin-top: 1rem;
   padding: 1rem;
+}
+
+.answer-result {
+  border-radius: 8px;
+  padding: 0.75rem 0.85rem;
+  font-weight: 950;
+}
+
+.answer-result.correct {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.answer-result.incorrect {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.breakdown-section {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.vocab-list,
+.grammar-list {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.vocab-item,
+.grammar-item {
+  border: 1px solid #e1e8f0;
+  border-radius: 8px;
+  background: #f8fbff;
+  padding: 0.7rem;
+}
+
+.vocab-item p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.55rem;
+  align-items: baseline;
+  margin: 0;
+}
+
+.vocab-item strong {
+  color: #101827;
+  font-size: 1.12rem;
+}
+
+.vocab-item span {
+  color: #475569;
+  font-weight: 850;
+}
+
+.vocab-item em {
+  color: #0f766e;
+  font-style: normal;
+  font-weight: 850;
+}
+
+.vocab-item small {
+  display: block;
+  margin-top: 0.35rem;
+  color: #64748b;
+  font-weight: 700;
+}
+
+.grammar-item p {
+  margin: 0 0 0.3rem;
+}
+
+.grammar-item p:last-child {
+  margin-bottom: 0;
+}
+
+.grammar-example {
+  color: #475569;
+  font-weight: 800;
 }
 
 .source-ref {

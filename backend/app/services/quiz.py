@@ -1,11 +1,15 @@
 from datetime import datetime, timedelta, date
 import hashlib
 from sqlmodel import Session, select
-from app.models import AppSetting, CardState, Question, Topic, DailyPlan, Review, Grade
+from app.models import AppSetting, CardState, Question, Topic, DailyPlan, Review, Grade, QuestionType
 
 
 DDIA_CHAPTER_SETTING_KEY = "ddia_chapters"
 DEFAULT_TOPIC_TARGETS = {"Chinese": 5, "DDIA": 2, "ML / LLMs": 1, "LeetCode": 1, "weakest": 1}
+EXCLUDE_FREE_TEXT_FROM_DAILY_QUIZ = True
+TRUE_FALSE_CHOICES = [{"label": "True", "text": "True"}, {"label": "False", "text": "False"}]
+TRUE_VALUES = {"true", "t", "yes", "y", "correct"}
+FALSE_VALUES = {"false", "f", "no", "n", "incorrect"}
 
 
 def is_bjj_topic(topic: Topic | None) -> bool:
@@ -31,11 +35,69 @@ def topic_key(topic: Topic | None) -> str:
 def target_matches_topic(target: str, topic: Topic | None) -> bool:
     key=topic_key(topic)
     target_key=target.strip().lower()
+    if target_key=="chinese":
+        return key in {"chinese", "chinese notes", "mandarin", "mandarin chinese"}
     if target_key=="ml / llms":
         return key in {"ml / llms", "ml", "machine learning", "deep learning", "llms", "modern llm concepts"}
     if target_key=="leetcode":
         return key in {"leetcode", "leetcode concepts"}
     return key==target_key
+
+def _question_type_value(question: Question) -> str:
+    value = question.question_type
+    return value.value if hasattr(value, "value") else str(value or "")
+
+def _answer_is_boolean_like(question: Question) -> bool:
+    answer = str(question.correct_answer or "").strip().lower()
+    return answer in TRUE_VALUES or answer in FALSE_VALUES
+
+def _has_choice_options(question: Question) -> bool:
+    return bool(question.choices) or bool(question.distractors)
+
+def question_display_mode(question: Question) -> str:
+    qtype = _question_type_value(question)
+    if qtype == QuestionType.true_false.value:
+        return "true_false"
+    if _has_choice_options(question):
+        return "multiple_choice"
+    if _answer_is_boolean_like(question):
+        return "true_false"
+    if qtype == QuestionType.self_grade.value:
+        return "reveal_only"
+    return "reveal_only"
+
+def quiz_render_choices(question: Question) -> list[dict[str, str]]:
+    mode = question_display_mode(question)
+    if mode == "true_false":
+        return TRUE_FALSE_CHOICES
+    if question.choices:
+        return question.choices
+    if question.distractors:
+        return [
+            {"label": chr(ord("A") + index), "text": text}
+            for index, text in enumerate([question.correct_answer, *question.distractors])
+        ]
+    return []
+
+def is_normal_quiz_eligible(question: Question) -> bool:
+    if not EXCLUDE_FREE_TEXT_FROM_DAILY_QUIZ:
+        return True
+    return question_display_mode(question) in {"multiple_choice", "true_false"}
+
+def answer_type_label(mode: str) -> str:
+    return {
+        "multiple_choice": "Multiple choice",
+        "true_false": "True/False",
+        "reveal_only": "Reveal-only",
+    }.get(mode, "Reveal-only")
+
+def serialize_quiz_question(question: Question) -> dict:
+    mode = question_display_mode(question)
+    data = question.model_dump(mode="json")
+    data["display_mode"] = mode
+    data["answer_type_label"] = answer_type_label(mode)
+    data["render_choices"] = quiz_render_choices(question)
+    return data
 
 def stable_random_bonus(question_id: int | None, on_date: date) -> float:
     digest=hashlib.sha256(f"{on_date.isoformat()}:{question_id or 0}".encode("utf-8")).hexdigest()
@@ -54,6 +116,8 @@ def select_today_questions(session:Session, on_date:date):
         cs=session.exec(select(CardState).where(CardState.question_id==q.id)).first()
         topic=session.get(Topic,q.topic_id)
         if is_bjj_topic(topic):
+            continue
+        if not is_normal_quiz_eligible(q):
             continue
         if not ddia_question_allowed(q, topic, ddia_chapters):
             continue

@@ -408,6 +408,73 @@ def test_import_mcq_jsonl_api_updates_overlapping_external_id(client, auth_heade
     assert fact.fact_text.endswith("Answer: Many small point reads and writes")
 
 
+def test_import_chinese_notes_api_creates_enriched_deck_question(client, auth_headers, session):
+    text = (
+        '{"id":"cn-notes-api-1","source_pages":[1],"category":"greetings","tags":["vocab"],'
+        '"difficulty":1,"question_type":"multiple_choice","question":"What does this mean?",'
+        '"context_zh":"\\u4f60\\u597d","context_pinyin":"n\\u01d0 h\\u01ceo",'
+        '"choices":["Hello","Goodbye"],"answer":"Hello","answer_index":0,'
+        '"explanation":"Basic greeting.","vocab_breakdown":[{"zh":"\\u4f60\\u597d","pinyin":"n\\u01d0 h\\u01ceo","english":"hello"}],'
+        '"grammar_breakdown":[]}'
+    )
+
+    response = client.post(
+        "/api/import/chinese-notes-jsonl",
+        headers=auth_headers,
+        json={"text": text},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["created_questions"] == 1
+    topic = session.exec(select(Topic).where(Topic.name == "Chinese Notes")).one()
+    question = session.exec(select(Question)).one()
+    assert topic.category == TopicCategory.language
+    assert question.external_id == "cn-notes-api-1"
+    assert question.metadata_json["context_zh"] == "\u4f60\u597d"
+    assert question.metadata_json["vocab_breakdown"][0]["english"] == "hello"
+
+
+def test_quiz_today_serializes_tap_answer_payload_and_excludes_free_text(client, auth_headers, session):
+    topic = Topic(name="Chinese Notes", category=TopicCategory.language, priority_weight=4)
+    session.add(topic)
+    session.commit()
+    session.refresh(topic)
+    session.add(
+        Question(
+            fact_id=1,
+            topic_id=topic.id,
+            prompt="Free text should not appear",
+            correct_answer="typed",
+            acceptable_answers=["typed"],
+            explanation="old",
+        )
+    )
+    session.add(
+        Question(
+            fact_id=2,
+            topic_id=topic.id,
+            question_type=QuestionType.multiple_choice,
+            prompt="Pick a greeting",
+            correct_answer="Hello",
+            acceptable_answers=["Hello", "A"],
+            choices=[{"label": "A", "text": "Hello"}, {"label": "B", "text": "Bye"}],
+            correct_choice="A",
+            metadata_json={"context_zh": "\u4f60\u597d", "context_pinyin": "n\u01d0 h\u01ceo"},
+            explanation="Basic greeting",
+        )
+    )
+    session.commit()
+
+    response = client.get("/api/quiz/today?date=2026-05-25", headers=auth_headers)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert [question["prompt"] for question in body] == ["Pick a greeting"]
+    assert body[0]["display_mode"] == "multiple_choice"
+    assert body[0]["answer_type_label"] == "Multiple choice"
+    assert body[0]["render_choices"][0] == {"label": "A", "text": "Hello"}
+
+
 def test_quiz_review_with_client_grade_does_not_call_llm(client, auth_headers, session, monkeypatch):
     topic = Topic(name="DDIA", category=TopicCategory.professional, priority_weight=5)
     session.add(topic)
