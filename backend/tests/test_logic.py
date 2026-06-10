@@ -5,9 +5,10 @@ from sqlmodel import SQLModel, Session, create_engine, select
 from app.models import *
 from app.db import normalize_database_url
 from app.main import coerce_ymd_date, daily_settings_payload
-from app.services.planner import classify_day, score_topic, generate_plan
+from app.services.backfill import record_backfill_completion
+from app.services.planner import classify_day, score_topic, generate_plan, switch_morning_study_topic
 from app.services.quiz import question_display_mode, quiz_render_choices, select_today_questions
-from app.services.focus_areas import FOCUS_AREA_SETTINGS_KEY
+from app.services.focus_areas import FOCUS_AREA_SETTINGS_KEY, focus_area_rows
 from app.services.import_mcq import import_chinese_notes_jsonl, import_mcq_jsonl
 
 def mk():
@@ -265,6 +266,114 @@ def test_startup_competes_for_morning_study_only_with_active_deadline():
     s.add(AppSetting(key='startup_deadline',value={'active':True,'deliverable':'demo','due_date':'2026-05-31'})); s.commit()
     p=generate_plan(s,date(2026,5,26))
     assert p.quiz['command_items'][0]['morning_study']['topic']=='Startup'
+
+def test_switch_morning_study_updates_only_that_item_and_excludes_current():
+    s=mk()
+    ddia=Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5)
+    ml=Topic(name='ML / LLMs',category=TopicCategory.professional,priority_weight=5)
+    admin=Topic(name='Admin',category=TopicCategory.admin,priority_weight=3)
+    s.add(ddia); s.add(ml); s.add(admin); s.commit(); s.refresh(ddia); s.refresh(ml); s.refresh(admin)
+    s.add(AppSetting(key=FOCUS_AREA_SETTINGS_KEY,value={
+        str(ddia.id):{'group':'core','self_rated_weakness':1},
+        str(ml.id):{'group':'core','self_rated_weakness':5},
+    }))
+    s.add(Task(title='ship patch',description='work_task',scheduled_date=date(2026,6,6),sort_order=1000))
+    s.add(Task(title='pay bill',topic_id=admin.id,description='admin_task',scheduled_date=date(2026,6,6),sort_order=1000))
+    s.commit()
+
+    p=generate_plan(s,date(2026,6,6))
+    original_items=p.quiz['command_items']
+    assert original_items[0]['morning_study']['topic']=='DDIA'
+
+    result=switch_morning_study_topic(s,date(2026,6,6))
+    items=result['plan'].quiz['command_items']
+
+    assert result['message'].startswith('Switched to ML / LLMs')
+    assert items[0]['kind']=='morning-study'
+    assert items[0]['morning_study']['topic']=='ML / LLMs'
+    assert [item['id'] for item in items[1:]]==[item['id'] for item in original_items[1:]]
+    assert [item['kind'] for item in items].count('morning-study')==1
+
+def test_switch_morning_study_does_not_choose_startup_without_active_deadline():
+    s=mk()
+    ddia=Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5)
+    startup=Topic(name='Startup',category=TopicCategory.professional,priority_weight=5)
+    leetcode=Topic(name='LeetCode',category=TopicCategory.professional,priority_weight=4)
+    s.add(ddia); s.add(startup); s.add(leetcode); s.commit(); s.refresh(ddia); s.refresh(startup); s.refresh(leetcode)
+    s.add(AppSetting(key=FOCUS_AREA_SETTINGS_KEY,value={
+        str(startup.id):{'group':'core','self_rated_weakness':5},
+        str(leetcode.id):{'group':'core','self_rated_weakness':3},
+    }))
+    s.commit()
+
+    p=generate_plan(s,date(2026,6,6))
+    assert p.quiz['command_items'][0]['morning_study']['topic']=='DDIA'
+    result=switch_morning_study_topic(s,date(2026,6,6))
+    assert result['plan'].quiz['command_items'][0]['morning_study']['topic']!='Startup'
+
+def test_switch_morning_study_warns_when_language_class_satisfies_anchor():
+    s=mk()
+    s.add(Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5))
+    s.add(CalendarEvent(title='Chinese class',start_at=datetime(2026,6,8,19),end_at=datetime(2026,6,8,20),tags=['study']))
+    s.commit()
+    p=generate_plan(s,date(2026,6,8))
+    result=switch_morning_study_topic(s,date(2026,6,8))
+    assert result['plan'].id==p.id
+    assert 'class' in result['message']
+    assert result['plan'].quiz['command_items'][0]['morning_study']['satisfied_by_event_id'] is not None
+
+def test_backfill_creates_completed_task_and_updates_focus_area_last_touched():
+    s=mk()
+    leetcode=Topic(name='LeetCode',category=TopicCategory.professional,priority_weight=5)
+    s.add(leetcode); s.commit(); s.refresh(leetcode)
+
+    first=record_backfill_completion(
+        s,
+        on_date=date(2026,6,9),
+        topic_id=leetcode.id,
+        activity_type='LeetCode',
+        duration_minutes=40,
+        notes='yesterday session',
+    )
+    second=record_backfill_completion(
+        s,
+        on_date=date(2026,6,9),
+        topic_id=leetcode.id,
+        activity_type='LeetCode',
+        duration_minutes=40,
+        notes='yesterday session',
+    )
+    rows=focus_area_rows(s,date(2026,6,10))
+    row=next(item for item in rows if item['topic_id']==leetcode.id)
+    tasks=s.exec(select(Task).where(Task.topic_id==leetcode.id)).all()
+
+    assert first['task'].status==TaskStatus.done
+    assert first['created'] is True
+    assert second['task'].id==first['task'].id
+    assert len(tasks)==1
+    assert row['days_since_touched']==1
+
+def test_backfill_marks_matching_missed_task_done_instead_of_duplication():
+    s=mk()
+    ddia=Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5)
+    s.add(ddia); s.commit(); s.refresh(ddia)
+    s.add(Task(title='Morning Study: DDIA',topic_id=ddia.id,description='morning_study',status=TaskStatus.missed,scheduled_date=date(2026,6,8)))
+    s.commit()
+
+    result=record_backfill_completion(
+        s,
+        on_date=date(2026,6,8),
+        topic_id=ddia.id,
+        activity_type='Morning Study',
+        duration_minutes=35,
+        notes='caught up',
+    )
+    tasks=s.exec(select(Task).where(Task.topic_id==ddia.id)).all()
+
+    assert result['updated_existing'] is True
+    assert len(tasks)==1
+    assert tasks[0].status==TaskStatus.done
+    assert tasks[0].completed_at.date()==date(2026,6,8)
 
 def test_quiz_count_is_adaptive_by_capacity():
     s=mk(); s.add(Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5)); s.commit()

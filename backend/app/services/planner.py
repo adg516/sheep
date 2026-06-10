@@ -243,15 +243,19 @@ def select_morning_study_area(
     on_date: date,
     bad_sleep: bool,
     preferred_topic: str | None = None,
+    excluded_topics: set[str] | None = None,
 ) -> dict | None:
     rows = focus_area_rows(session, on_date)
     startup_deadline = get_startup_deadline(session)
     preferred_key = (preferred_topic or "").strip().lower()
+    excluded_topics = excluded_topics or set()
     if startup_deadline.get("active") and preferred_key != "startup":
         preferred_key = ""
     if preferred_key:
         for row in rows:
             name_key = row["name"].lower()
+            if name_key in excluded_topics:
+                continue
             if name_key != preferred_key or not row["active"]:
                 continue
             if name_key == "startup" and not startup_deadline.get("active"):
@@ -262,6 +266,8 @@ def select_morning_study_area(
     scored = []
     for row in rows:
         name_key = row["name"].lower()
+        if name_key in excluded_topics:
+            continue
         if name_key == "startup" and not startup_deadline.get("active"):
             continue
         if name_key not in MORNING_STUDY_ELIGIBLE and name_key != "startup":
@@ -291,6 +297,7 @@ def morning_study_item(
     checkin: DailyCheckIn | None,
     events: list[CalendarEvent],
     preferred_topic: str | None = None,
+    excluded_topics: set[str] | None = None,
 ) -> dict:
     class_event = language_study_event(events)
     if class_event:
@@ -311,7 +318,7 @@ def morning_study_item(
         }
 
     bad_sleep = bool(checkin and checkin.sleep_quality.value == "bad")
-    selected = select_morning_study_area(session, on_date, bad_sleep, preferred_topic) or {
+    selected = select_morning_study_area(session, on_date, bad_sleep, preferred_topic, excluded_topics) or {
         "topic_id": None,
         "name": "Chinese",
         "reason": "Default light study anchor",
@@ -331,6 +338,87 @@ def morning_study_item(
             "reason": selected["reason"],
         },
         "morning_study_action": True,
+    }
+
+
+def latest_plan_for_date(session: Session, on_date: date) -> DailyPlan | None:
+    return session.exec(
+        select(DailyPlan)
+        .where(DailyPlan.date == on_date)
+        .order_by(DailyPlan.generated_at.desc())
+    ).first()
+
+
+def switch_morning_study_topic(session: Session, on_date: date) -> dict:
+    plan = latest_plan_for_date(session, on_date)
+    if not plan:
+        raise ValueError("No generated plan exists for this date.")
+
+    quiz_payload = dict(plan.quiz or {})
+    command_items = list(quiz_payload.get("command_items") or [])
+    morning_index = next(
+        (index for index, item in enumerate(command_items) if item.get("kind") == "morning-study"),
+        None,
+    )
+    if morning_index is None:
+        raise ValueError("This plan has no Morning Study item to switch.")
+
+    current_item = command_items[morning_index]
+    current_study = current_item.get("morning_study") or {}
+    if current_study.get("satisfied_by_event_id"):
+        return {
+            "plan": plan,
+            "message": "Morning Study is already satisfied by a scheduled language class.",
+        }
+
+    current_topic = str(current_study.get("topic") or "").strip()
+    current_key = current_topic.lower()
+    checkin = session.exec(
+        select(DailyCheckIn).where(DailyCheckIn.date == on_date).order_by(DailyCheckIn.id.desc())
+    ).first()
+    events = session.exec(
+        select(CalendarEvent).where(
+            CalendarEvent.start_at >= datetime.combine(on_date, datetime.min.time()),
+            CalendarEvent.start_at < datetime.combine(on_date + timedelta(days=1), datetime.min.time()),
+        )
+    ).all()
+    if language_study_event(events):
+        return {
+            "plan": plan,
+            "message": "A scheduled language class is satisfying Morning Study today.",
+        }
+
+    bad_sleep = bool(checkin and checkin.sleep_quality.value == "bad")
+    next_area = select_morning_study_area(
+        session,
+        on_date,
+        bad_sleep,
+        preferred_topic=None,
+        excluded_topics={current_key} if current_key else set(),
+    )
+    if not next_area:
+        return {
+            "plan": plan,
+            "message": "No alternate Morning Study topic is available.",
+        }
+
+    next_item = morning_study_item(
+        session,
+        on_date,
+        checkin,
+        events,
+        preferred_topic=next_area["name"],
+        excluded_topics={current_key} if current_key else set(),
+    )
+    command_items[morning_index] = next_item
+    quiz_payload["command_items"] = command_items
+    plan.quiz = quiz_payload
+    session.add(plan)
+    session.commit()
+    session.refresh(plan)
+    return {
+        "plan": plan,
+        "message": f"Switched to {next_area['name']} - {next_area['reason']}.",
     }
 
 

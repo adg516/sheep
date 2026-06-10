@@ -171,6 +171,14 @@ type ActiveCardDate = {
   date: string;
 };
 
+type BackfillForm = {
+  date: string;
+  topic_id: number | '';
+  activity_type: string;
+  duration_minutes: string;
+  notes: string;
+};
+
 type CheckIn = {
   id?: number;
   date: string;
@@ -205,6 +213,18 @@ type ButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
 
 const tabs: Tab[] = ['Today', 'Quiz', 'Tasks', 'Focus Areas', 'Settings'];
 const targetTypes = ['blocks', 'minutes', 'questions', 'sessions', 'binary'];
+const backfillActivityTypes = [
+  'Morning Study',
+  'LeetCode',
+  'DDIA',
+  'ML / LLMs',
+  'Language study/class',
+  'Meditation study',
+  'Useful reading',
+  'Admin',
+  'Training',
+  'Other',
+];
 const focusGroups = [
   { key: 'core', title: 'Core' },
   { key: 'secondary', title: 'Secondary' },
@@ -667,6 +687,15 @@ function App() {
   const [workTaskTitle, setWorkTaskTitle] = useState('');
   const [adminTaskTitle, setAdminTaskTitle] = useState('');
   const [adminTaskPriority, setAdminTaskPriority] = useState(3);
+  const [commandMessage, setCommandMessage] = useState('');
+  const [backfillMessage, setBackfillMessage] = useState('');
+  const [backfill, setBackfill] = useState<BackfillForm>({
+    date: today,
+    topic_id: '',
+    activity_type: 'Morning Study',
+    duration_minutes: '35',
+    notes: '',
+  });
   const [newTopicName, setNewTopicName] = useState('');
   const [newTopicCategory, setNewTopicCategory] = useState('professional');
   const [newTopicPriority, setNewTopicPriority] = useState(3);
@@ -835,6 +864,12 @@ function App() {
   useEffect(() => {
     loadData();
   }, [apiBase, appPassword, today]);
+
+  useEffect(() => {
+    setBackfill((current) => ({ ...current, date: today }));
+    setCommandMessage('');
+    setBackfillMessage('');
+  }, [today]);
 
   function unlockApp(event?: React.FormEvent) {
     event?.preventDefault();
@@ -1088,6 +1123,7 @@ function App() {
       setAnswer('');
       setAnswerRevealed(false);
       setQuizFeedback('');
+      setCommandMessage('');
       setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -1378,6 +1414,58 @@ function App() {
           },
         };
       });
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function switchMorningStudy() {
+    setSaving(true);
+    try {
+      const result = await requestJson<{ plan: Plan; message: string }>(
+        `/api/plan/morning-study/switch?date=${today}`,
+        { method: 'POST' },
+      );
+      setPlan(result.plan);
+      setCommandMessage(result.message || 'Morning Study switched.');
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function saveBackfill() {
+    if (!backfill.date) return;
+    setSaving(true);
+    try {
+      const result = await requestJson<{ task: Task; created: boolean; updated_existing: boolean }>(
+        '/api/backfill/completion',
+        {
+          method: 'POST',
+          body: {
+            date: backfill.date,
+            topic_id: backfill.topic_id === '' ? null : backfill.topic_id,
+            activity_type: backfill.activity_type,
+            duration_minutes: backfill.duration_minutes ? Number(backfill.duration_minutes) : null,
+            notes: backfill.notes,
+          },
+        },
+      );
+      upsertTask(result.task);
+      const nextFocusAreas = await requestJson<FocusArea[]>('/api/focus-areas');
+      setFocusAreas(nextFocusAreas);
+      setBackfillMessage(
+        result.updated_existing
+          ? 'Backfill saved by completing an existing task.'
+          : result.created
+            ? 'Backfill saved.'
+            : 'That backfill was already saved.',
+      );
       setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -1816,6 +1904,7 @@ function App() {
             <span className="focus-label">Do in order</span>
             <p>Mental work first. Admin, lifting, and social stuff later.</p>
           </div>
+          {commandMessage ? <p className="success-note">{commandMessage}</p> : null}
 
           {commandItems.length ? (
             <ol className="daily-order-list">
@@ -1868,6 +1957,16 @@ function App() {
                       >
                         Skip
                       </Button>
+                      {item.morningStudyAction ? (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={switchMorningStudy}
+                          disabled={saving}
+                        >
+                          Switch topic
+                        </Button>
+                      ) : null}
                       {item.task ? (
                         <IconButton
                           label="Delete task"
@@ -2068,6 +2167,90 @@ function App() {
               onStatus={updateTaskStatus}
               onDelete={deleteTask}
             />
+          </Card>
+          <Card>
+            <SectionHeader eyebrow="Backfill" title="Completed earlier" />
+            <div className="backfill-grid">
+              <label>
+                Date
+                <input
+                  type="date"
+                  value={backfill.date}
+                  onChange={(event) =>
+                    setBackfill((current) => ({ ...current, date: event.target.value }))
+                  }
+                />
+              </label>
+              <label>
+                Focus area
+                <select
+                  value={backfill.topic_id}
+                  onChange={(event) =>
+                    setBackfill((current) => ({
+                      ...current,
+                      topic_id: event.target.value ? Number(event.target.value) : '',
+                    }))
+                  }
+                >
+                  <option value="">Choose topic</option>
+                  {topics
+                    .slice()
+                    .sort((a, b) => a.name.localeCompare(b.name))
+                    .map((topic) => (
+                      <option key={topic.id} value={topic.id}>
+                        {topic.name}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <label>
+                Activity
+                <select
+                  value={backfill.activity_type}
+                  onChange={(event) =>
+                    setBackfill((current) => ({ ...current, activity_type: event.target.value }))
+                  }
+                >
+                  {backfillActivityTypes.map((activity) => (
+                    <option key={activity} value={activity}>
+                      {activity}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Minutes
+                <input
+                  type="number"
+                  min="1"
+                  max="480"
+                  value={backfill.duration_minutes}
+                  onChange={(event) =>
+                    setBackfill((current) => ({ ...current, duration_minutes: event.target.value }))
+                  }
+                />
+              </label>
+            </div>
+            <label>
+              Notes
+              <input
+                value={backfill.notes}
+                onChange={(event) =>
+                  setBackfill((current) => ({ ...current, notes: event.target.value }))
+                }
+                placeholder="Optional context"
+              />
+            </label>
+            <div className="button-row">
+              <Button
+                variant="primary"
+                onClick={saveBackfill}
+                disabled={saving || !backfill.date || backfill.topic_id === ''}
+              >
+                Save backfill
+              </Button>
+              {backfillMessage ? <span className="success-note inline">{backfillMessage}</span> : null}
+            </div>
           </Card>
         </div>
       </div>

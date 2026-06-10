@@ -9,6 +9,7 @@ from app.adapters.llm import get_llm
 from app.core.config import settings
 from app.db import get_session, init_db
 from app.models import *
+from app.services.backfill import record_backfill_completion
 from app.services.focus_areas import (
     focus_area_rows,
     get_startup_deadline,
@@ -16,7 +17,7 @@ from app.services.focus_areas import (
     update_startup_deadline,
 )
 from app.services.import_mcq import import_chinese_notes_jsonl_text, import_mcq_jsonl_text
-from app.services.planner import generate_plan
+from app.services.planner import generate_plan, switch_morning_study_topic
 from app.services.quiz import DDIA_CHAPTER_SETTING_KEY, apply_review, select_today_questions, serialize_quiz_question
 
 
@@ -87,6 +88,14 @@ class StartupDeadlinePayload(BaseModel):
     active: bool = False
     deliverable: str = ""
     due_date: str | None = None
+
+
+class BackfillCompletionPayload(BaseModel):
+    date: str
+    topic_id: int | None = None
+    activity_type: str = "Other"
+    duration_minutes: int | None = None
+    notes: str | None = None
 
 
 ACTIVE_CARD_DATE_KEY = "active_card_date"
@@ -457,6 +466,24 @@ def patch_startup_deadline(payload: StartupDeadlinePayload, session: Session = D
         raise HTTPException(status_code=400, detail="Due date must be YYYY-MM-DD") from exc
 
 
+@app.post("/api/backfill/completion", dependencies=api_auth)
+def backfill_completion(payload: BackfillCompletionPayload, session: Session = Depends(get_session)):
+    try:
+        completion_date = coerce_ymd_date(payload.date)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if payload.topic_id is not None and not session.get(Topic, payload.topic_id):
+        raise HTTPException(status_code=404, detail="Topic not found")
+    return record_backfill_completion(
+        session,
+        on_date=completion_date,
+        topic_id=payload.topic_id,
+        activity_type=payload.activity_type,
+        duration_minutes=payload.duration_minutes,
+        notes=payload.notes,
+    )
+
+
 @app.get("/api/settings/daily", dependencies=api_auth)
 def daily_settings(date: str, session: Session = Depends(get_session)):
     try:
@@ -604,6 +631,14 @@ def today_plan(date: str, session: Session = Depends(get_session)):
 @app.post("/api/plan/generate", dependencies=api_auth)
 def generate_today_plan(date: str, session: Session = Depends(get_session)):
     return generate_plan(session, datetime.strptime(date, "%Y-%m-%d").date())
+
+
+@app.post("/api/plan/morning-study/switch", dependencies=api_auth)
+def switch_morning_study(date: str, session: Session = Depends(get_session)):
+    try:
+        return switch_morning_study_topic(session, coerce_ymd_date(date))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @app.post("/api/calendar/events/manual", dependencies=api_auth)

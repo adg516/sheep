@@ -17,6 +17,8 @@ from app.models import (
     QuestionType,
     Source,
     SourceType,
+    Task,
+    TaskStatus,
     Topic,
     TopicCategory,
 )
@@ -262,6 +264,44 @@ def test_startup_deadline_settings_round_trip(client, auth_headers):
     assert response.status_code == 200
     assert response.json() == {"active": True, "deliverable": "demo", "due_date": "2026-05-31"}
     assert client.get("/api/settings/startup-deadline", headers=auth_headers).json()["active"] is True
+
+
+def test_backfill_completion_endpoint_is_idempotent(client, auth_headers, session):
+    topic = Topic(name="LeetCode", category=TopicCategory.professional, priority_weight=5)
+    session.add(topic)
+    session.commit()
+    session.refresh(topic)
+    payload = {
+        "date": "2026-06-09",
+        "topic_id": topic.id,
+        "activity_type": "LeetCode",
+        "duration_minutes": 40,
+        "notes": "yesterday session",
+    }
+
+    first = client.post("/api/backfill/completion", headers=auth_headers, json=payload)
+    second = client.post("/api/backfill/completion", headers=auth_headers, json=payload)
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert first.json()["task"]["id"] == second.json()["task"]["id"]
+    assert len(session.exec(select(Task).where(Task.topic_id == topic.id)).all()) == 1
+
+
+def test_morning_study_switch_endpoint_returns_updated_plan(client, auth_headers, session):
+    session.add(Topic(name="DDIA", category=TopicCategory.professional, priority_weight=5))
+    session.add(Topic(name="ML / LLMs", category=TopicCategory.professional, priority_weight=5))
+    session.commit()
+
+    generated = client.post("/api/plan/generate?date=2026-06-06", headers=auth_headers)
+    response = client.post("/api/plan/morning-study/switch?date=2026-06-06", headers=auth_headers)
+
+    assert generated.status_code == 200
+    assert response.status_code == 200
+    items = response.json()["plan"]["quiz"]["command_items"]
+    assert items[0]["kind"] == "morning-study"
+    assert items[0]["morning_study"]["topic"] != "DDIA"
+    assert [item["kind"] for item in items].count("morning-study") == 1
 
 
 def test_checkin_upserts_same_day_instead_of_duplicating(client, auth_headers, session):
