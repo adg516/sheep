@@ -207,6 +207,21 @@ def test_morning_study_appears_on_generated_plan():
     assert morning['kind']=='morning-study'
     assert morning['title']=='Morning Study'
     assert morning['morning_study']['duration_minutes']==35
+    assert morning['morning_study']['staleness'].startswith('Staleness:')
+    assert 'Staleness:' in morning['detail']
+
+def test_planned_work_and_admin_carry_until_done_on_future_cards():
+    s=mk()
+    admin=Topic(name='Admin',category=TopicCategory.admin,priority_weight=3)
+    ddia=Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5)
+    s.add(admin); s.add(ddia); s.commit(); s.refresh(admin)
+    s.add(Task(title='old work',description='work_task',status=TaskStatus.planned,scheduled_date=date(2026,6,5)))
+    s.add(Task(title='old admin',topic_id=admin.id,description='admin_task',status=TaskStatus.planned,scheduled_date=date(2026,6,5)))
+    s.commit()
+    p=generate_plan(s,date(2026,6,7))
+    items=p.quiz['command_items']
+    assert any(item['title']=='old work' and 'carried over' in item['detail'] for item in items)
+    assert any(item['title']=='old admin' and 'carried over' in item['detail'] for item in items)
 
 def test_ddia_main_focus_collapses_into_morning_study():
     s=mk()
@@ -288,9 +303,11 @@ def test_switch_morning_study_updates_only_that_item_and_excludes_current():
     result=switch_morning_study_topic(s,date(2026,6,6))
     items=result['plan'].quiz['command_items']
 
-    assert result['message'].startswith('Switched to ML / LLMs')
+    assert result['message'].startswith('Switched to')
+    assert 'Staleness:' in result['message']
     assert items[0]['kind']=='morning-study'
-    assert items[0]['morning_study']['topic']=='ML / LLMs'
+    assert items[0]['morning_study']['topic']!='DDIA'
+    assert items[0]['morning_study']['staleness'].startswith('Staleness:')
     assert [item['id'] for item in items[1:]]==[item['id'] for item in original_items[1:]]
     assert [item['kind'] for item in items].count('morning-study')==1
 

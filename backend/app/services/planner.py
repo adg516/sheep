@@ -164,7 +164,7 @@ def task_is_open_for_date(task: Task, on_date: date) -> bool:
     if task.description == "morning_study":
         return task.status == TaskStatus.planned and task.scheduled_date == on_date
     if task.status == TaskStatus.planned:
-        return task.scheduled_date == on_date
+        return task.scheduled_date is None or task.scheduled_date <= on_date
     if task.status == TaskStatus.missed:
         return task.scheduled_date is None or task.scheduled_date <= on_date
     return False
@@ -200,6 +200,14 @@ def task_command_item(task: Task, kind: str, detail: str) -> dict:
         "detail": detail,
         "task_id": task.id,
     }
+
+
+def carried_task_detail(task: Task, on_date: date, base: str) -> str:
+    if task.status == TaskStatus.missed:
+        return f"{base} - incomplete from earlier"
+    if task.scheduled_date and task.scheduled_date < on_date:
+        return f"{base} - carried over"
+    return base
 
 
 def format_event_time(value: datetime) -> str:
@@ -238,21 +246,94 @@ def morning_reason(row: dict, startup_deadline: dict) -> str:
     return "High priority morning momentum"
 
 
+def staleness_label(days: int | None) -> str:
+    if days is None:
+        return "Staleness: no touch logged"
+    if days >= 10:
+        return f"Staleness: high ({days} days)"
+    if days >= 5:
+        return f"Staleness: medium ({days} days)"
+    if days >= 3:
+        return f"Staleness: low ({days} days)"
+    if days == 0:
+        return "Staleness: fresh (today)"
+    if days == 1:
+        return "Staleness: fresh (yesterday)"
+    return f"Staleness: fresh ({days} days)"
+
+
+def morning_study_score(row: dict, startup_deadline: dict, bad_sleep: bool) -> int:
+    name_key = row["name"].lower()
+    penalty = 2 if bad_sleep and name_key in HEAVY_MORNING_TOPICS else 0
+    deadline_bonus = 4 if name_key == "startup" and startup_deadline.get("active") else 0
+    return (
+        row["priority"]
+        + staleness_score(row.get("days_since_touched"))
+        + row["combined_weakness"]
+        + deadline_bonus
+        - penalty
+    )
+
+
+def morning_study_candidates(
+    session: Session,
+    on_date: date,
+    bad_sleep: bool,
+    order: str = "score",
+) -> list[dict]:
+    rows = focus_area_rows(session, on_date)
+    startup_deadline = get_startup_deadline(session)
+    candidates = []
+    for row in rows:
+        name_key = row["name"].lower()
+        if name_key == "startup" and not startup_deadline.get("active"):
+            continue
+        if name_key not in MORNING_STUDY_ELIGIBLE and name_key != "startup":
+            continue
+        if not row["active"]:
+            continue
+        candidates.append(
+            {
+                **row,
+                "score": morning_study_score(row, startup_deadline, bad_sleep),
+                "reason": morning_reason(row, startup_deadline),
+                "staleness": staleness_label(row.get("days_since_touched")),
+            }
+        )
+
+    if order == "staleness":
+        candidates.sort(
+            key=lambda row: (
+                9999 if row.get("days_since_touched") is None else row.get("days_since_touched"),
+                row["combined_weakness"],
+                row["priority"],
+                row["name"].lower(),
+            ),
+            reverse=True,
+        )
+    else:
+        candidates.sort(
+            key=lambda row: (row["score"], row["priority"], row["name"].lower()),
+            reverse=True,
+        )
+    return candidates
+
+
 def select_morning_study_area(
     session: Session,
     on_date: date,
     bad_sleep: bool,
     preferred_topic: str | None = None,
     excluded_topics: set[str] | None = None,
+    force_preferred: bool = False,
 ) -> dict | None:
-    rows = focus_area_rows(session, on_date)
     startup_deadline = get_startup_deadline(session)
     preferred_key = (preferred_topic or "").strip().lower()
     excluded_topics = excluded_topics or set()
-    if startup_deadline.get("active") and preferred_key != "startup":
+    if not force_preferred and startup_deadline.get("active") and preferred_key != "startup":
         preferred_key = ""
     if preferred_key:
-        for row in rows:
+        for row in focus_area_rows(session, on_date):
             name_key = row["name"].lower()
             if name_key in excluded_topics:
                 continue
@@ -261,34 +342,21 @@ def select_morning_study_area(
             if name_key == "startup" and not startup_deadline.get("active"):
                 continue
             if name_key in MORNING_STUDY_ELIGIBLE or name_key == "startup":
-                return {**row, "reason": "Today's main study focus"}
+                return {
+                    **row,
+                    "reason": "Today's main study focus",
+                    "score": morning_study_score(row, startup_deadline, bad_sleep),
+                    "staleness": staleness_label(row.get("days_since_touched")),
+                }
 
-    scored = []
-    for row in rows:
-        name_key = row["name"].lower()
-        if name_key in excluded_topics:
-            continue
-        if name_key == "startup" and not startup_deadline.get("active"):
-            continue
-        if name_key not in MORNING_STUDY_ELIGIBLE and name_key != "startup":
-            continue
-        if not row["active"]:
-            continue
-        penalty = 2 if bad_sleep and name_key in HEAVY_MORNING_TOPICS else 0
-        deadline_bonus = 4 if name_key == "startup" and startup_deadline.get("active") else 0
-        score = (
-            row["priority"]
-            + staleness_score(row.get("days_since_touched"))
-            + row["combined_weakness"]
-            + deadline_bonus
-            - penalty
-        )
-        scored.append((score, row))
-    if not scored:
+    candidates = [
+        row
+        for row in morning_study_candidates(session, on_date, bad_sleep)
+        if row["name"].lower() not in excluded_topics
+    ]
+    if not candidates:
         return None
-    scored.sort(key=lambda item: (item[0], item[1]["priority"], item[1]["name"]), reverse=True)
-    selected = scored[0][1]
-    return {**selected, "reason": morning_reason(selected, startup_deadline)}
+    return candidates[0]
 
 
 def morning_study_item(
@@ -298,6 +366,7 @@ def morning_study_item(
     events: list[CalendarEvent],
     preferred_topic: str | None = None,
     excluded_topics: set[str] | None = None,
+    force_preferred: bool = False,
 ) -> dict:
     class_event = language_study_event(events)
     if class_event:
@@ -318,24 +387,36 @@ def morning_study_item(
         }
 
     bad_sleep = bool(checkin and checkin.sleep_quality.value == "bad")
-    selected = select_morning_study_area(session, on_date, bad_sleep, preferred_topic, excluded_topics) or {
+    selected = select_morning_study_area(
+        session,
+        on_date,
+        bad_sleep,
+        preferred_topic,
+        excluded_topics,
+        force_preferred,
+    ) or {
         "topic_id": None,
         "name": "Chinese",
         "reason": "Default light study anchor",
+        "staleness": "Staleness: no touch logged",
+        "days_since_touched": None,
     }
+    staleness = selected.get("staleness") or staleness_label(selected.get("days_since_touched"))
     duration = 15 if bad_sleep else 35
     title = "Morning Study - Light Review" if bad_sleep else "Morning Study"
     return {
         "id": "morning-study",
         "kind": "morning-study",
         "title": title,
-        "detail": f"{selected['name']} - {duration} min - {selected['reason']}",
+        "detail": f"{selected['name']} - {duration} min - {staleness}",
         "morning_study": {
             "topic_id": selected.get("topic_id"),
             "topic": selected["name"],
             "duration_minutes": duration,
             "routine": "Wake up, brush teeth, make bed, make tea, then study.",
             "reason": selected["reason"],
+            "staleness": staleness,
+            "days_since_touched": selected.get("days_since_touched"),
         },
         "morning_study_action": True,
     }
@@ -389,13 +470,14 @@ def switch_morning_study_topic(session: Session, on_date: date) -> dict:
         }
 
     bad_sleep = bool(checkin and checkin.sleep_quality.value == "bad")
-    next_area = select_morning_study_area(
-        session,
-        on_date,
-        bad_sleep,
-        preferred_topic=None,
-        excluded_topics={current_key} if current_key else set(),
-    )
+    candidates = morning_study_candidates(session, on_date, bad_sleep, order="staleness")
+    next_area = None
+    if len(candidates) > 1:
+        current_index = next(
+            (index for index, row in enumerate(candidates) if row["name"].lower() == current_key),
+            -1,
+        )
+        next_area = candidates[(current_index + 1) % len(candidates)] if current_index >= 0 else candidates[0]
     if not next_area:
         return {
             "plan": plan,
@@ -408,7 +490,7 @@ def switch_morning_study_topic(session: Session, on_date: date) -> dict:
         checkin,
         events,
         preferred_topic=next_area["name"],
-        excluded_topics={current_key} if current_key else set(),
+        force_preferred=True,
     )
     command_items[morning_index] = next_item
     quiz_payload["command_items"] = command_items
@@ -418,7 +500,7 @@ def switch_morning_study_topic(session: Session, on_date: date) -> dict:
     session.refresh(plan)
     return {
         "plan": plan,
-        "message": f"Switched to {next_area['name']} - {next_area['reason']}.",
+        "message": f"Switched to {next_area['name']} - {next_area['staleness']}.",
     }
 
 
@@ -504,6 +586,7 @@ def build_command_items(
     context: dict,
     morning_item: dict,
     quiz_detail: str,
+    on_date: date,
 ) -> list[dict]:
     work_tasks = context["work_tasks"]
     admin_tasks = context["admin_tasks"]
@@ -525,7 +608,7 @@ def build_command_items(
 
     items: list[dict] = [morning_item]
     items.extend(
-        task_command_item(task, "work", "Work - missed earlier" if task.status == TaskStatus.missed else "Work")
+        task_command_item(task, "work", carried_task_detail(task, on_date, "Work"))
         for task in work_tasks
     )
     if focus_is_standalone:
@@ -541,7 +624,7 @@ def build_command_items(
     items.append({"id": "quiz", "kind": "quiz", "title": "Daily quiz", "detail": quiz_detail})
     items.extend(event_command_item(event, "study") for event in language_events)
     items.extend(
-        task_command_item(task, "admin", "Admin - missed earlier" if task.status == TaskStatus.missed else "Admin")
+        task_command_item(task, "admin", carried_task_detail(task, on_date, "Admin"))
         for task in admin_tasks
     )
     items.extend(event_command_item(event, "training") for event in training_events)
@@ -596,7 +679,7 @@ def generate_plan(session: Session, on_date: date):
     admin_hint = "Sunday: meal prep is the default admin task" if sunday_meal_prep else "Minimum viable day: 1 essential admin task"
     if admin_options:
         admin_hint = f"{admin_hint} from your list"
-    command_items = build_command_items(main, events, topics, context, morning, quiz_plan["label"])
+    command_items = build_command_items(main, events, topics, context, morning, quiz_plan["label"], on_date)
     plan = DailyPlan(
         date=on_date,
         day_type=day_type,

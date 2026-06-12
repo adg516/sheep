@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles.css';
 
@@ -111,6 +111,8 @@ type CommandCardItem = {
     topic?: string;
     duration_minutes?: number;
     reason?: string;
+    staleness?: string;
+    days_since_touched?: number | null;
     routine?: string;
     satisfied_by_event_id?: number | null;
   };
@@ -244,6 +246,10 @@ const categoryOrder = [
 function localDateString(date = new Date()) {
   const shifted = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
   return shifted.toISOString().slice(0, 10);
+}
+
+function completionTimestampForDate(dateString: string) {
+  return `${dateString}T12:00:00`;
 }
 
 function weekStart(dateString: string) {
@@ -633,6 +639,7 @@ function SectionHeader({
 
 function App() {
   const actualToday = localDateString();
+  const loadedDateRef = useRef('');
   const [cardDate, setCardDate] = useState(
     () => localStorage.getItem('command-card-active-date') || localDateString(),
   );
@@ -714,6 +721,7 @@ function App() {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [activeDateReady, setActiveDateReady] = useState(false);
 
   const topicById = useMemo(() => new Map(topics.map((topic) => [topic.id, topic])), [topics]);
   const sourceById = useMemo(() => new Map(sources.map((source) => [source.id, source])), [sources]);
@@ -792,6 +800,17 @@ function App() {
     return parseJson(await fetch(apiUrl(apiBase), requestInit));
   }
 
+  function mergeOpenTasksForDate(openTasks: Task[], dateString: string) {
+    setTasks((current) => {
+      const openIds = new Set(openTasks.map((task) => task.id));
+      const merged = current
+        .filter((task) => !taskIsOpenForDate(task, dateString) || openIds.has(task.id))
+        .map((task) => openTasks.find((nextTask) => nextTask.id === task.id) || task);
+      const known = new Set(merged.map((task) => task.id));
+      return [...merged, ...openTasks.filter((task) => !known.has(task.id))];
+    });
+  }
+
   async function loadData() {
     if (!appPassword) {
       setError('');
@@ -800,18 +819,6 @@ function App() {
 
     setLoading(true);
     try {
-      const activeCardDate = await requestJson<ActiveCardDate>('/api/settings/active-card-date');
-      if (activeCardDate.date && activeCardDate.date !== today) {
-        localStorage.setItem('command-card-active-date', activeCardDate.date);
-        setCardDate(activeCardDate.date);
-        setQuizIndex(0);
-        setAnswer('');
-        setAnswerRevealed(false);
-        setQuizFeedback('');
-        setError('');
-        return;
-      }
-
       const [
         nextPlan,
         nextCheckin,
@@ -852,6 +859,7 @@ function App() {
       setDailySettings(nextDailySettings);
       setStartupDeadline(nextStartupDeadline);
       setWorkTaskTarget(nextDailySettings.work_task_target);
+      loadedDateRef.current = today;
       setError('');
       setQuizIndex((current) => (current >= stableQuiz.length ? 0 : current));
     } catch (err) {
@@ -862,8 +870,88 @@ function App() {
   }
 
   useEffect(() => {
-    loadData();
-  }, [apiBase, appPassword, today]);
+    if (!appPassword) {
+      setActiveDateReady(false);
+      return;
+    }
+
+    let cancelled = false;
+    async function boot() {
+      setLoading(true);
+      try {
+        const activeCardDate = await requestJson<ActiveCardDate>('/api/settings/active-card-date');
+        if (cancelled) return;
+        const nextDate = activeCardDate.date || today;
+        localStorage.setItem('command-card-active-date', nextDate);
+        setActiveDateReady(true);
+        if (nextDate !== today) {
+          setCardDate(nextDate);
+          setQuizIndex(0);
+          setAnswer('');
+          setAnswerRevealed(false);
+          setQuizFeedback('');
+          setError('');
+          return;
+        }
+        await loadData();
+      } catch (err) {
+        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+
+    loadedDateRef.current = '';
+    boot();
+    return () => {
+      cancelled = true;
+    };
+  }, [apiBase, appPassword]);
+
+  async function loadDateData() {
+    if (!appPassword || !topics.length) return loadData();
+
+    setLoading(true);
+    try {
+      const [
+        nextPlan,
+        nextCheckin,
+        nextQuiz,
+        nextOpenTasks,
+        nextEvents,
+        nextDailySettings,
+      ] = await Promise.all([
+        requestJson<Plan | null>(`/api/plan/today?date=${today}`),
+        requestJson<CheckIn | null>(`/api/checkin?date=${today}`),
+        requestJson<Question[]>(`/api/quiz/today?date=${today}`),
+        requestJson<Task[]>(`/api/tasks?open_for_date=${today}`),
+        requestJson<CalendarEvent[]>(`/api/calendar/events?date=${today}`),
+        requestJson<DailySettings>(`/api/settings/daily?date=${today}`),
+      ]);
+
+      setPlan(nextPlan);
+      const stableQuiz = stableQuizSession(today, selectedDdiaChapters, nextQuiz, nextPlan);
+      setCheckin(nextCheckin);
+      setQuiz(stableQuiz);
+      mergeOpenTasksForDate(nextOpenTasks, today);
+      setEvents(nextEvents);
+      setDailySettings(nextDailySettings);
+      setWorkTaskTarget(nextDailySettings.work_task_target);
+      loadedDateRef.current = today;
+      setQuizIndex((current) => (current >= stableQuiz.length ? 0 : current));
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!activeDateReady || !appPassword) return;
+    if (loadedDateRef.current === today) return;
+    loadDateData();
+  }, [activeDateReady, today]);
 
   useEffect(() => {
     setBackfill((current) => ({ ...current, date: today }));
@@ -1011,10 +1099,17 @@ function App() {
     return orderedAdminTasks(nextTasks.filter(taskIsOpenForCard));
   }
 
-  function taskIsOpenForCard(task: Task) {
-    if (task.status === 'planned') return task.scheduled_date === today;
-    if (task.status === 'missed') return !task.scheduled_date || task.scheduled_date < today;
+  function taskIsOpenForDate(task: Task, dateString: string) {
+    if (task.description === 'morning_study') {
+      return task.status === 'planned' && task.scheduled_date === dateString;
+    }
+    if (task.status === 'planned') return !task.scheduled_date || task.scheduled_date <= dateString;
+    if (task.status === 'missed') return !task.scheduled_date || task.scheduled_date <= dateString;
     return false;
+  }
+
+  function taskIsOpenForCard(task: Task) {
+    return taskIsOpenForDate(task, today);
   }
 
   function upsertTask(nextTask: Task) {
@@ -1305,7 +1400,10 @@ function App() {
     try {
       let updated: Task;
       if (status === 'done') {
-        updated = await requestJson<Task>(`/api/tasks/${task.id}/complete`, { method: 'POST' });
+        updated = await requestJson<Task>(`/api/tasks/${task.id}/complete`, {
+          method: 'POST',
+          body: { completed_at: completionTimestampForDate(today) },
+        });
       } else if (status === 'missed') {
         updated = await requestJson<Task>(`/api/tasks/${task.id}/miss`, { method: 'POST' });
       } else {
@@ -1370,7 +1468,7 @@ function App() {
           duration_minutes: 45,
           status,
           scheduled_date: today,
-          completed_at: status === 'done' ? new Date().toISOString() : null,
+          completed_at: status === 'done' ? completionTimestampForDate(today) : null,
         },
       });
       upsertTask(created);
@@ -1396,7 +1494,7 @@ function App() {
           duration_minutes: study.duration_minutes || 35,
           status,
           scheduled_date: today,
-          completed_at: status === 'done' ? new Date().toISOString() : null,
+          completed_at: status === 'done' ? completionTimestampForDate(today) : null,
         },
       });
       upsertTask(created);

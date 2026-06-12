@@ -17,7 +17,7 @@ from app.services.focus_areas import (
     update_startup_deadline,
 )
 from app.services.import_mcq import import_chinese_notes_jsonl_text, import_mcq_jsonl_text
-from app.services.planner import generate_plan, switch_morning_study_topic
+from app.services.planner import generate_plan, switch_morning_study_topic, task_is_open_for_date
 from app.services.quiz import DDIA_CHAPTER_SETTING_KEY, apply_review, select_today_questions, serialize_quiz_question
 
 
@@ -96,6 +96,10 @@ class BackfillCompletionPayload(BaseModel):
     activity_type: str = "Other"
     duration_minutes: int | None = None
     notes: str | None = None
+
+
+class TaskCompletePayload(BaseModel):
+    completed_at: str | None = None
 
 
 ACTIVE_CARD_DATE_KEY = "active_card_date"
@@ -251,10 +255,20 @@ def patch_admin_item(item_id: int, patch: dict, session: Session = Depends(get_s
 
 
 @app.get("/api/tasks", dependencies=api_auth)
-def list_tasks(date: str | None = None, session: Session = Depends(get_session)):
+def list_tasks(
+    date: str | None = None,
+    open_for_date: str | None = None,
+    session: Session = Depends(get_session),
+):
     query = select(Task)
     if date:
         query = query.where(Task.scheduled_date == datetime.strptime(date, "%Y-%m-%d").date())
+    if open_for_date:
+        card_date = datetime.strptime(open_for_date, "%Y-%m-%d").date()
+        candidates = session.exec(
+            select(Task).where(Task.status.in_([TaskStatus.planned, TaskStatus.missed]))
+        ).all()
+        return [task for task in candidates if task_is_open_for_date(task, card_date)]
     return session.exec(query).all()
 
 
@@ -302,12 +316,22 @@ def delete_task(item_id: int, session: Session = Depends(get_session)):
 
 
 @app.post("/api/tasks/{item_id}/complete", dependencies=api_auth)
-def complete_task(item_id: int, session: Session = Depends(get_session)):
+def complete_task(
+    item_id: int,
+    payload: TaskCompletePayload | None = None,
+    session: Session = Depends(get_session),
+):
     task = session.get(Task, item_id)
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     task.status = TaskStatus.done
-    task.completed_at = datetime.utcnow()
+    if payload and payload.completed_at:
+        try:
+            task.completed_at = coerce_iso_datetime(payload.completed_at)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    else:
+        task.completed_at = datetime.utcnow()
     session.add(task)
     session.commit()
     session.refresh(task)

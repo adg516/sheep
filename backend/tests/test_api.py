@@ -156,6 +156,44 @@ def test_missed_task_stays_incomplete_and_can_be_completed_later(client, auth_he
     assert completed["completed_at"] is not None
 
 
+def test_complete_task_can_use_card_date_for_backdated_done(client, auth_headers):
+    created = client.post(
+        "/api/tasks",
+        headers=auth_headers,
+        json={"title": "Backdated done", "scheduled_date": "2026-06-06"},
+    ).json()
+
+    completed = client.post(
+        f"/api/tasks/{created['id']}/complete",
+        headers=auth_headers,
+        json={"completed_at": "2026-06-06T12:00:00"},
+    ).json()
+
+    assert completed["status"] == "done"
+    assert completed["completed_at"].startswith("2026-06-06T12:00:00")
+
+
+def test_open_for_date_includes_carried_planned_work_and_admin(client, auth_headers, session):
+    admin = Topic(name="Admin", category=TopicCategory.admin, priority_weight=3)
+    session.add(admin)
+    session.commit()
+    session.refresh(admin)
+    client.post(
+        "/api/tasks",
+        headers=auth_headers,
+        json={"title": "old work", "description": "work_task", "scheduled_date": "2026-06-05"},
+    )
+    client.post(
+        "/api/tasks",
+        headers=auth_headers,
+        json={"title": "old admin", "description": "admin_task", "topic_id": admin.id, "scheduled_date": "2026-06-05"},
+    )
+
+    listed = client.get("/api/tasks?open_for_date=2026-06-07", headers=auth_headers).json()
+
+    assert {task["title"] for task in listed} == {"old work", "old admin"}
+
+
 def test_missing_task_status_routes_return_404(client, auth_headers):
     assert client.post("/api/tasks/999999/miss", headers=auth_headers).status_code == 404
     assert client.post("/api/tasks/999999/complete", headers=auth_headers).status_code == 404
