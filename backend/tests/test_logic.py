@@ -6,7 +6,13 @@ from app.models import *
 from app.db import normalize_database_url
 from app.main import coerce_ymd_date, daily_settings_payload
 from app.services.backfill import record_backfill_completion
-from app.services.planner import classify_day, score_topic, generate_plan, switch_morning_study_topic
+from app.services.planner import (
+    classify_day,
+    generate_plan,
+    morning_study_candidates,
+    score_topic,
+    switch_morning_study_topic,
+)
 from app.services.quiz import question_display_mode, quiz_render_choices, select_today_questions
 from app.services.focus_areas import FOCUS_AREA_SETTINGS_KEY, focus_area_rows
 from app.services.import_mcq import import_chinese_notes_jsonl, import_mcq_jsonl
@@ -163,6 +169,13 @@ def test_ddia_weekend_and_leetcode_non_bjj_rules():
     assert score_topic(s,lc,monday,'open_day') > score_topic(s,ddia,monday,'open_day')
     assert score_topic(s,lc,monday,'late_bjj_day',has_bjj=True) < score_topic(s,ddia,monday,'late_bjj_day',has_bjj=True)
 
+def test_weekday_plan_allows_ddia():
+    s=mk(); s.add(Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5)); s.commit()
+    p=generate_plan(s,date(2026,6,8))
+    assert not any('DDIA' in item for item in p.avoid)
+    assert p.main_focus['topic']=='DDIA'
+    assert p.main_focus['suggestion']=='30 min DDIA reading block'
+
 def test_plan_includes_admin_enumeration_options():
     s=mk(); s.add(Topic(name='Startup',category=TopicCategory.professional,priority_weight=4)); s.add(AdminItem(title='Renew passport')); s.commit()
     p=generate_plan(s,date(2026,1,6))
@@ -270,6 +283,18 @@ def test_morning_study_selection_uses_priority_staleness_and_weakness_not_quotas
     s.commit()
     p=generate_plan(s,date(2026,5,25))
     assert p.quiz['command_items'][0]['morning_study']['topic']=='ML / LLMs'
+
+def test_priority_one_focus_areas_do_not_appear_in_morning_study():
+    s=mk()
+    ddia=Topic(name='DDIA',category=TopicCategory.professional,priority_weight=1)
+    ml=Topic(name='ML / LLMs',category=TopicCategory.professional,priority_weight=2)
+    s.add(ddia); s.add(ml); s.commit()
+
+    names=[row['name'] for row in morning_study_candidates(s,date(2026,6,6),bad_sleep=False)]
+    p=generate_plan(s,date(2026,6,6))
+
+    assert 'DDIA' not in names
+    assert p.quiz['command_items'][0]['morning_study']['topic']!='DDIA'
 
 def test_startup_competes_for_morning_study_only_with_active_deadline():
     s=mk()

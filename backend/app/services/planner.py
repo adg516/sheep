@@ -123,7 +123,7 @@ def score_topic(session: Session, topic: Topic, on_date: date, day_type: str, ha
     name = topic.name.lower()
     is_weekend = on_date.weekday() >= 5
     if name == "ddia":
-        score += 3 if is_weekend else -5
+        score += 3 if is_weekend else 0
     if name == "leetcode":
         score += -8 if has_bjj else 2
     if name == "meal prep" and on_date.weekday() == 6:
@@ -140,7 +140,7 @@ def focus_payload(topic: Topic, score: float, on_date: date, has_bjj: bool) -> d
     category = topic.category.value if hasattr(topic.category, "value") else topic.category
     if name.lower() == "ddia":
         minutes = 30
-        suggestion = "30 min DDIA reading block; weekends only unless you choose otherwise"
+        suggestion = "30 min DDIA reading block"
     elif name.lower() == "leetcode":
         suggestion = "1 LeetCode problem; scheduled for non-BJJ days"
     elif name.lower() in {"reading", "fun reading", "useful/boring reading"}:
@@ -292,6 +292,8 @@ def morning_study_candidates(
             continue
         if not row["active"]:
             continue
+        if row["priority"] <= 1:
+            continue
         candidates.append(
             {
                 **row,
@@ -338,6 +340,8 @@ def select_morning_study_area(
             if name_key in excluded_topics:
                 continue
             if name_key != preferred_key or not row["active"]:
+                continue
+            if row["priority"] <= 1:
                 continue
             if name_key == "startup" and not startup_deadline.get("active"):
                 continue
@@ -663,8 +667,6 @@ def generate_plan(session: Session, on_date: date):
     avoid = ["High cognitive tasks after BJJ"] if day_type == "late_bjj_day" else []
     if has_bjj:
         avoid.append("LeetCode unless it is a tiny warm-up")
-    if on_date.weekday() < 5:
-        avoid.append("DDIA reading block; keep it for Saturday/Sunday")
 
     admin_items = session.exec(select(AdminItem).where(AdminItem.active == True).order_by(AdminItem.created_at.desc())).all()
     admin_options = [item.title for item in admin_items[:5]]
