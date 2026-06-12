@@ -1479,6 +1479,30 @@ function App() {
     }
   }
 
+  async function deleteOpenAdminTasks() {
+    const deletable = todayAdminTasks.filter((task) => Number.isFinite(task.id));
+    if (!deletable.length) return;
+    const ok = window.confirm(
+      `Delete ${deletable.length} open admin task${deletable.length === 1 ? '' : 's'} from this card?`,
+    );
+    if (!ok) return;
+
+    setSaving(true);
+    try {
+      await Promise.all(
+        deletable.map((task) =>
+          requestJson<{ ok: boolean }>(`/api/tasks/${task.id}`, { method: 'DELETE' }),
+        ),
+      );
+      removeTasksFromState(deletable.map((task) => task.id));
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function markMainFocus(status: TaskStatus) {
     if (!plan?.main_focus?.topic) return;
     setSaving(true);
@@ -2270,7 +2294,20 @@ function App() {
 
         <div className="two-column">
           <Card>
-            <SectionHeader eyebrow="Support" title="Admin / Life support" />
+            <SectionHeader
+              eyebrow="Support"
+              title="Admin / Life support"
+              action={
+                <Button
+                  size="sm"
+                  variant="danger"
+                  onClick={deleteOpenAdminTasks}
+                  disabled={saving || !todayAdminTasks.length}
+                >
+                  Delete open admin
+                </Button>
+              }
+            />
             <div className="inline-form">
               <input
                 value={adminTaskTitle}
@@ -2667,7 +2704,20 @@ function App() {
           </Card>
 
           <Card>
-            <SectionHeader eyebrow="Admin" title="Admin tasks" />
+            <SectionHeader
+              eyebrow="Admin"
+              title="Admin tasks"
+              action={
+                <Button
+                  size="sm"
+                  variant="danger"
+                  onClick={deleteOpenAdminTasks}
+                  disabled={saving || !todayAdminTasks.length}
+                >
+                  Delete open admin
+                </Button>
+              }
+            />
             <div className="inline-form">
               <input
                 value={adminTaskTitle}
