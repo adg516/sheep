@@ -1121,14 +1121,19 @@ function App() {
   }
 
   function removeTaskFromState(taskId: number) {
-    setTasks((current) => current.filter((task) => task.id !== taskId));
+    removeTasksFromState([taskId]);
+  }
+
+  function removeTasksFromState(taskIds: number[]) {
+    const ids = new Set(taskIds);
+    setTasks((current) => current.filter((task) => !ids.has(task.id)));
     setPlan((current) => {
       if (!current?.quiz?.command_items) return current;
       return {
         ...current,
         quiz: {
           ...current.quiz,
-          command_items: current.quiz.command_items.filter((item) => item.task_id !== taskId),
+          command_items: current.quiz.command_items.filter((item) => !item.task_id || !ids.has(item.task_id)),
         },
       };
     });
@@ -1442,6 +1447,30 @@ function App() {
     try {
       await requestJson<{ ok: boolean }>(`/api/tasks/${task.id}`, { method: 'DELETE' });
       removeTaskFromState(task.id);
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function deleteOpenWorkTasks() {
+    const deletable = todayWorkTasks.filter((task) => Number.isFinite(task.id));
+    if (!deletable.length) return;
+    const ok = window.confirm(
+      `Delete ${deletable.length} open work task${deletable.length === 1 ? '' : 's'} from this card?`,
+    );
+    if (!ok) return;
+
+    setSaving(true);
+    try {
+      await Promise.all(
+        deletable.map((task) =>
+          requestJson<{ ok: boolean }>(`/api/tasks/${task.id}`, { method: 'DELETE' }),
+        ),
+      );
+      removeTasksFromState(deletable.map((task) => task.id));
       setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -2200,6 +2229,16 @@ function App() {
             <SectionHeader
               eyebrow="Work"
               title="Work tasks"
+              action={
+                <Button
+                  size="sm"
+                  variant="danger"
+                  onClick={deleteOpenWorkTasks}
+                  disabled={saving || !todayWorkTasks.length}
+                >
+                  Delete all work
+                </Button>
+              }
             />
             <label className="field-label" htmlFor="work-task">
               Add a concrete work task for today
