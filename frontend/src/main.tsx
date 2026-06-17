@@ -141,7 +141,7 @@ type FocusArea = {
   topic_id: number;
   name: string;
   category: string;
-  group: 'core' | 'secondary' | 'exploration';
+  group: 'focus' | 'exploration';
   priority: number;
   self_rated_weakness: number;
   quiz_weakness?: number | null;
@@ -228,8 +228,7 @@ const backfillActivityTypes = [
   'Other',
 ];
 const focusGroups = [
-  { key: 'core', title: 'Core' },
-  { key: 'secondary', title: 'Secondary' },
+  { key: 'focus', title: 'Focus' },
   { key: 'exploration', title: 'Exploration' },
 ] as const;
 const categoryOrder = [
@@ -706,7 +705,7 @@ function App() {
   const [newTopicName, setNewTopicName] = useState('');
   const [newTopicCategory, setNewTopicCategory] = useState('professional');
   const [newTopicPriority, setNewTopicPriority] = useState(3);
-  const [newFocusGroup, setNewFocusGroup] = useState<FocusArea['group']>('secondary');
+  const [newFocusGroup, setNewFocusGroup] = useState<FocusArea['group']>('focus');
   const [newFocusWeakness, setNewFocusWeakness] = useState(3);
   const [targetTopicId, setTargetTopicId] = useState<number | ''>('');
   const [targetType, setTargetType] = useState('blocks');
@@ -1850,7 +1849,7 @@ function App() {
         },
       });
       setNewTopicName('');
-      setNewFocusGroup('secondary');
+      setNewFocusGroup('focus');
       setNewFocusWeakness(3);
       setTargetTopicId(topic.id);
       await loadData();
@@ -1885,6 +1884,24 @@ function App() {
           ),
         );
       }
+      setError('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function deleteFocusArea(area: FocusArea) {
+    const ok = window.confirm(`Delete "${area.name}" and its related targets/tasks/quiz data?`);
+    if (!ok) return;
+
+    setSaving(true);
+    try {
+      await requestJson<{ ok: boolean }>(`/api/focus-areas/${area.topic_id}`, { method: 'DELETE' });
+      setFocusAreas((current) => current.filter((item) => item.topic_id !== area.topic_id));
+      setTopics((current) => current.filter((topic) => topic.id !== area.topic_id));
+      await loadData();
       setError('');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -2880,7 +2897,7 @@ function App() {
           if (!rows.length) return null;
           return (
             <Card key={group.key}>
-              <SectionHeader eyebrow="Focus Areas" title={group.title} />
+              <SectionHeader title={group.title} />
               <div className="focus-area-grid">
                 {rows.map((area) => (
                   <div className={area.needs_attention ? 'focus-area-card needs-attention' : 'focus-area-card'} key={area.topic_id}>
@@ -2930,14 +2947,24 @@ function App() {
                         />
                       </div>
                     </div>
-                    <Button
-                      size="sm"
-                      variant={area.active ? 'ghost' : 'primary'}
-                      onClick={() => updateFocusAreaRow(area, { active: !area.active })}
-                      disabled={saving}
-                    >
-                      {area.active ? 'Pause' : 'Activate'}
-                    </Button>
+                    <div className="focus-card-actions">
+                      <Button
+                        size="sm"
+                        variant={area.active ? 'ghost' : 'primary'}
+                        onClick={() => updateFocusAreaRow(area, { active: !area.active })}
+                        disabled={saving}
+                      >
+                        {area.active ? 'Pause' : 'Activate'}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        onClick={() => deleteFocusArea(area)}
+                        disabled={saving}
+                      >
+                        Delete
+                      </Button>
+                    </div>
                   </div>
                 ))}
               </div>

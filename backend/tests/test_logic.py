@@ -284,6 +284,45 @@ def test_morning_study_selection_uses_priority_staleness_and_weakness_not_quotas
     p=generate_plan(s,date(2026,5,25))
     assert p.quiz['command_items'][0]['morning_study']['topic']=='ML / LLMs'
 
+def test_morning_study_prioritizes_priority_before_weakness():
+    s=mk()
+    ddia=Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5)
+    ml=Topic(name='ML / LLMs',category=TopicCategory.professional,priority_weight=4)
+    leetcode=Topic(name='LeetCode',category=TopicCategory.professional,priority_weight=3)
+    chinese=Topic(name='Chinese',category=TopicCategory.language,priority_weight=3)
+    s.add(ddia); s.add(ml); s.add(leetcode); s.add(chinese); s.commit(); s.refresh(ddia); s.refresh(ml)
+    s.add(AppSetting(key=FOCUS_AREA_SETTINGS_KEY,value={
+        str(ddia.id):{'group':'focus','self_rated_weakness':1},
+        str(ml.id):{'group':'focus','self_rated_weakness':5},
+    }))
+    s.commit()
+    p=generate_plan(s,date(2026,6,6))
+    assert p.quiz['command_items'][0]['morning_study']['topic']=='DDIA'
+
+def test_morning_study_uses_staleness_after_priority():
+    s=mk()
+    ddia=Topic(name='DDIA',category=TopicCategory.professional,priority_weight=5)
+    leetcode=Topic(name='LeetCode',category=TopicCategory.professional,priority_weight=5)
+    chinese=Topic(name='Chinese',category=TopicCategory.language,priority_weight=3)
+    ml=Topic(name='ML / LLMs',category=TopicCategory.professional,priority_weight=3)
+    s.add(ddia); s.add(leetcode); s.add(chinese); s.add(ml); s.commit(); s.refresh(ddia); s.refresh(leetcode)
+    s.add(Task(title='DDIA done',topic_id=ddia.id,status=TaskStatus.done,completed_at=datetime(2026,5,20)))
+    s.add(Task(title='LeetCode done',topic_id=leetcode.id,status=TaskStatus.done,completed_at=datetime(2026,6,5)))
+    s.commit()
+    p=generate_plan(s,date(2026,6,6))
+    assert p.quiz['command_items'][0]['morning_study']['topic']=='DDIA'
+
+def test_exploration_focus_can_enter_morning_study_when_priority_wins():
+    s=mk()
+    fun=Topic(name='Fun reading',category=TopicCategory.creative,priority_weight=4)
+    ddia=Topic(name='DDIA',category=TopicCategory.professional,priority_weight=3)
+    leetcode=Topic(name='LeetCode',category=TopicCategory.professional,priority_weight=3)
+    chinese=Topic(name='Chinese',category=TopicCategory.language,priority_weight=3)
+    ml=Topic(name='ML / LLMs',category=TopicCategory.professional,priority_weight=3)
+    s.add(fun); s.add(ddia); s.add(leetcode); s.add(chinese); s.add(ml); s.commit()
+    p=generate_plan(s,date(2026,6,6))
+    assert p.quiz['command_items'][0]['morning_study']['topic']=='Fun reading'
+
 def test_priority_one_focus_areas_do_not_appear_in_morning_study():
     s=mk()
     ddia=Topic(name='DDIA',category=TopicCategory.professional,priority_weight=1)
@@ -304,8 +343,8 @@ def test_startup_competes_for_morning_study_only_with_active_deadline():
     p=generate_plan(s,date(2026,5,25))
     assert p.quiz['command_items'][0]['morning_study']['topic']!='Startup'
     s.add(AppSetting(key='startup_deadline',value={'active':True,'deliverable':'demo','due_date':'2026-05-31'})); s.commit()
-    p=generate_plan(s,date(2026,5,26))
-    assert p.quiz['command_items'][0]['morning_study']['topic']=='Startup'
+    candidates=[row['name'] for row in morning_study_candidates(s,date(2026,5,26),bad_sleep=False)]
+    assert 'Startup' in candidates
 
 def test_switch_morning_study_updates_only_that_item_and_excludes_current():
     s=mk()
@@ -323,7 +362,8 @@ def test_switch_morning_study_updates_only_that_item_and_excludes_current():
 
     p=generate_plan(s,date(2026,6,6))
     original_items=p.quiz['command_items']
-    assert original_items[0]['morning_study']['topic']=='DDIA'
+    candidates=[row['name'] for row in morning_study_candidates(s,date(2026,6,6),bad_sleep=False)]
+    assert original_items[0]['morning_study']['topic']==candidates[0]
 
     result=switch_morning_study_topic(s,date(2026,6,6))
     items=result['plan'].quiz['command_items']
@@ -331,7 +371,7 @@ def test_switch_morning_study_updates_only_that_item_and_excludes_current():
     assert result['message'].startswith('Switched to')
     assert 'Staleness:' in result['message']
     assert items[0]['kind']=='morning-study'
-    assert items[0]['morning_study']['topic']!='DDIA'
+    assert items[0]['morning_study']['topic']==candidates[1]
     assert items[0]['morning_study']['staleness'].startswith('Staleness:')
     assert [item['id'] for item in items[1:]]==[item['id'] for item in original_items[1:]]
     assert [item['kind'] for item in items].count('morning-study')==1

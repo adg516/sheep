@@ -5,23 +5,36 @@ from typing import Any
 
 from sqlmodel import Session, select
 
-from app.models import AppSetting, CardState, Question, Review, Task, TaskStatus, Topic, TopicCategory
+from app.models import (
+    AppSetting,
+    AtomicFact,
+    CardState,
+    Question,
+    Review,
+    Source,
+    Task,
+    TaskStatus,
+    Topic,
+    TopicCategory,
+    WeeklyTarget,
+)
 
 
 FOCUS_AREA_SETTINGS_KEY = "focus_area_settings"
 STARTUP_DEADLINE_SETTING_KEY = "startup_deadline"
 
-FOCUS_GROUPS = ("core", "secondary", "exploration")
+FOCUS_GROUPS = ("focus", "exploration")
+LEGACY_FOCUS_GROUPS = {"core": "focus", "secondary": "focus"}
 
 DEFAULT_FOCUS_AREAS = [
-    {"name": "DDIA", "group": "core", "category": TopicCategory.professional, "priority": 5, "weakness": 3},
-    {"name": "LeetCode", "group": "core", "category": TopicCategory.professional, "priority": 5, "weakness": 3},
-    {"name": "Chinese", "group": "core", "category": TopicCategory.language, "priority": 4, "weakness": 3},
-    {"name": "ML / LLMs", "group": "core", "category": TopicCategory.professional, "priority": 4, "weakness": 4},
-    {"name": "Hindi", "group": "secondary", "category": TopicCategory.language, "priority": 2, "weakness": 4},
-    {"name": "Spanish", "group": "secondary", "category": TopicCategory.language, "priority": 2, "weakness": 4},
-    {"name": "Meditation study", "group": "secondary", "category": TopicCategory.language, "priority": 3, "weakness": 3},
-    {"name": "Useful/boring reading", "group": "secondary", "category": TopicCategory.creative, "priority": 2, "weakness": 3},
+    {"name": "DDIA", "group": "focus", "category": TopicCategory.professional, "priority": 5, "weakness": 3},
+    {"name": "LeetCode", "group": "focus", "category": TopicCategory.professional, "priority": 5, "weakness": 3},
+    {"name": "Chinese", "group": "focus", "category": TopicCategory.language, "priority": 4, "weakness": 3},
+    {"name": "ML / LLMs", "group": "focus", "category": TopicCategory.professional, "priority": 4, "weakness": 4},
+    {"name": "Hindi", "group": "focus", "category": TopicCategory.language, "priority": 2, "weakness": 4},
+    {"name": "Spanish", "group": "focus", "category": TopicCategory.language, "priority": 2, "weakness": 4},
+    {"name": "Meditation study", "group": "focus", "category": TopicCategory.language, "priority": 3, "weakness": 3},
+    {"name": "Useful/boring reading", "group": "focus", "category": TopicCategory.creative, "priority": 2, "weakness": 3},
     {
         "name": "Computational psychiatry / health-tech",
         "group": "exploration",
@@ -35,10 +48,10 @@ DEFAULT_FOCUS_AREAS = [
 ]
 
 FOCUS_ALIASES = {
-    "meditation": {"group": "secondary", "weakness": 3},
+    "meditation": {"group": "focus", "weakness": 3},
     "fun reading": {"group": "exploration", "weakness": 2},
     "bidet reviews": {"group": "exploration", "weakness": 2},
-    "startup": {"group": "core", "weakness": 3},
+    "startup": {"group": "focus", "weakness": 3},
 }
 
 
@@ -51,6 +64,12 @@ def clamp_points(value: Any, default: int = 3) -> int:
         return max(1, min(5, int(value)))
     except (TypeError, ValueError):
         return default
+
+
+def normalize_focus_group(value: Any, default: str = "focus") -> str:
+    group = str(value or default).lower()
+    group = LEGACY_FOCUS_GROUPS.get(group, group)
+    return group if group in FOCUS_GROUPS else default
 
 
 def load_focus_settings(session: Session) -> dict:
@@ -74,12 +93,7 @@ def default_focus_metadata(topic: Topic) -> dict:
         alias = FOCUS_ALIASES[name_key]
         return {"group": alias["group"], "self_rated_weakness": alias["weakness"]}
     category = topic.category.value if hasattr(topic.category, "value") else str(topic.category)
-    if category == "professional":
-        group = "core"
-    elif category in {"language", "health", "creative"}:
-        group = "secondary"
-    else:
-        group = "exploration"
+    group = "focus" if category in {"professional", "language", "health"} else "exploration"
     return {"group": group, "self_rated_weakness": 3}
 
 
@@ -87,9 +101,7 @@ def focus_metadata_for_topic(settings: dict, topic: Topic) -> dict:
     by_id = settings.get(str(topic.id), {}) if topic.id is not None else {}
     by_name = settings.get(normalized_name(topic.name), {})
     defaults = default_focus_metadata(topic)
-    group = by_id.get("group", by_name.get("group", defaults["group"]))
-    if group not in FOCUS_GROUPS:
-        group = defaults["group"]
+    group = normalize_focus_group(by_id.get("group", by_name.get("group", defaults["group"])), defaults["group"])
     weakness = by_id.get(
         "self_rated_weakness",
         by_name.get("self_rated_weakness", defaults["self_rated_weakness"]),
@@ -239,9 +251,7 @@ def update_focus_area(session: Session, topic_id: int, patch: dict) -> dict:
     if "active" in patch:
         topic.active = bool(patch["active"])
     if "group" in patch:
-        group = str(patch["group"]).lower()
-        if group in FOCUS_GROUPS:
-            next_metadata["group"] = group
+        next_metadata["group"] = normalize_focus_group(patch["group"], metadata["group"])
     if "self_rated_weakness" in patch:
         next_metadata["self_rated_weakness"] = clamp_points(patch["self_rated_weakness"])
 
@@ -251,6 +261,47 @@ def update_focus_area(session: Session, topic_id: int, patch: dict) -> dict:
     session.commit()
     session.refresh(topic)
     return next(row for row in focus_area_rows(session) if row["topic_id"] == topic.id)
+
+
+def delete_focus_area(session: Session, topic_id: int) -> dict:
+    topic = session.get(Topic, topic_id)
+    if not topic:
+        raise ValueError("Focus Area not found")
+
+    source_ids = set(session.exec(select(Source.id).where(Source.topic_id == topic_id)).all())
+    fact_ids = set(session.exec(select(AtomicFact.id).where(AtomicFact.topic_id == topic_id)).all())
+    if source_ids:
+        fact_ids.update(session.exec(select(AtomicFact.id).where(AtomicFact.source_id.in_(source_ids))).all())
+    question_ids = set(session.exec(select(Question.id).where(Question.topic_id == topic_id)).all())
+    if fact_ids:
+        question_ids.update(session.exec(select(Question.id).where(Question.fact_id.in_(fact_ids))).all())
+
+    def delete_rows(model, *conditions) -> None:
+        statement = select(model)
+        for condition in conditions:
+            statement = statement.where(condition)
+        for row in session.exec(statement).all():
+            session.delete(row)
+
+    if question_ids:
+        delete_rows(Review, Review.question_id.in_(question_ids))
+        delete_rows(CardState, CardState.question_id.in_(question_ids))
+        delete_rows(Question, Question.id.in_(question_ids))
+    if fact_ids:
+        delete_rows(AtomicFact, AtomicFact.id.in_(fact_ids))
+    if source_ids:
+        delete_rows(Source, Source.id.in_(source_ids))
+    delete_rows(WeeklyTarget, WeeklyTarget.topic_id == topic_id)
+    delete_rows(Task, Task.topic_id == topic_id)
+
+    settings = load_focus_settings(session)
+    settings.pop(str(topic.id), None)
+    settings.pop(normalized_name(topic.name), None)
+    save_focus_settings(session, settings)
+
+    session.delete(topic)
+    session.commit()
+    return {"ok": True}
 
 
 def get_startup_deadline(session: Session) -> dict:

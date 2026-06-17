@@ -275,6 +275,20 @@ def morning_study_score(row: dict, startup_deadline: dict, bad_sleep: bool) -> i
     )
 
 
+def morning_study_staleness_rank(row: dict) -> int:
+    days = row.get("days_since_touched")
+    return 9999 if days is None else days
+
+
+def morning_study_sort_key(row: dict) -> tuple:
+    return (
+        -row["priority"],
+        -morning_study_staleness_rank(row),
+        -row["combined_weakness"],
+        row["name"].lower(),
+    )
+
+
 def morning_study_candidates(
     session: Session,
     on_date: date,
@@ -287,8 +301,6 @@ def morning_study_candidates(
     for row in rows:
         name_key = row["name"].lower()
         if name_key == "startup" and not startup_deadline.get("active"):
-            continue
-        if name_key not in MORNING_STUDY_ELIGIBLE and name_key != "startup":
             continue
         if not row["active"]:
             continue
@@ -303,21 +315,7 @@ def morning_study_candidates(
             }
         )
 
-    if order == "staleness":
-        candidates.sort(
-            key=lambda row: (
-                9999 if row.get("days_since_touched") is None else row.get("days_since_touched"),
-                row["combined_weakness"],
-                row["priority"],
-                row["name"].lower(),
-            ),
-            reverse=True,
-        )
-    else:
-        candidates.sort(
-            key=lambda row: (row["score"], row["priority"], row["name"].lower()),
-            reverse=True,
-        )
+    candidates.sort(key=morning_study_sort_key)
     return candidates
 
 
@@ -332,9 +330,7 @@ def select_morning_study_area(
     startup_deadline = get_startup_deadline(session)
     preferred_key = (preferred_topic or "").strip().lower()
     excluded_topics = excluded_topics or set()
-    if not force_preferred and startup_deadline.get("active") and preferred_key != "startup":
-        preferred_key = ""
-    if preferred_key:
+    if preferred_key and force_preferred:
         for row in focus_area_rows(session, on_date):
             name_key = row["name"].lower()
             if name_key in excluded_topics:

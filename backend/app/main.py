@@ -11,6 +11,7 @@ from app.db import get_session, init_db
 from app.models import *
 from app.services.backfill import record_backfill_completion
 from app.services.focus_areas import (
+    delete_focus_area,
     focus_area_rows,
     get_startup_deadline,
     update_focus_area,
@@ -473,6 +474,14 @@ def list_focus_areas(session: Session = Depends(get_session)):
 def patch_focus_area(topic_id: int, payload: FocusAreaPatch, session: Session = Depends(get_session)):
     try:
         return update_focus_area(session, topic_id, payload.model_dump(exclude_unset=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.delete("/api/focus-areas/{topic_id}", dependencies=api_auth)
+def remove_focus_area(topic_id: int, session: Session = Depends(get_session)):
+    try:
+        return delete_focus_area(session, topic_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

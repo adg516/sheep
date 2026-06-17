@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import date as date_type, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,17 +10,22 @@ from app.main import app, get_session
 from app.models import (
     AppSetting,
     AtomicFact,
+    CardState,
     DailyCheckIn,
     DailyPlan,
     FactStatus,
+    Grade,
     Question,
     QuestionType,
+    Review,
     Source,
     SourceType,
     Task,
     TaskStatus,
+    TargetType,
     Topic,
     TopicCategory,
+    WeeklyTarget,
 )
 from app.services.quiz import DDIA_CHAPTER_SETTING_KEY
 
@@ -288,8 +293,63 @@ def test_focus_areas_expose_priority_and_self_rated_weakness(client, auth_header
     assert patched.json()["priority"] == 5
     assert patched.json()["self_rated_weakness"] == 4
     row = next(item for item in listed.json() if item["topic_id"] == topic.id)
-    assert row["group"] == "core"
+    assert row["group"] == "focus"
     assert row["combined_weakness"] >= 4
+
+
+def test_delete_focus_area_removes_topic_dependencies(client, auth_headers, session):
+    topic = Topic(name="Temporary Area", category=TopicCategory.professional, priority_weight=3)
+    session.add(topic)
+    session.commit()
+    session.refresh(topic)
+    source = Source(topic_id=topic.id, title="notes", source_type=SourceType.note, raw_text="fact")
+    session.add(source)
+    session.commit()
+    session.refresh(source)
+    fact = AtomicFact(
+        source_id=source.id,
+        topic_id=topic.id,
+        fact_text="x",
+        explanation="y",
+        status=FactStatus.approved,
+    )
+    target = WeeklyTarget(
+        topic_id=topic.id,
+        target_type=TargetType.blocks,
+        target_value=1,
+        current_period_start=date_type(2026, 6, 15),
+    )
+    task = Task(topic_id=topic.id, title="temporary task")
+    session.add(fact)
+    session.add(target)
+    session.add(task)
+    session.commit()
+    session.refresh(fact)
+    question = Question(
+        fact_id=fact.id,
+        topic_id=topic.id,
+        prompt="p",
+        correct_answer="a",
+        explanation="e",
+    )
+    session.add(question)
+    session.commit()
+    session.refresh(question)
+    session.add(CardState(question_id=question.id))
+    session.add(Review(question_id=question.id, user_answer="a", grade=Grade.good, is_correct=True))
+    session.commit()
+
+    response = client.delete(f"/api/focus-areas/{topic.id}", headers=auth_headers)
+
+    assert response.status_code == 200
+    assert session.get(Topic, topic.id) is None
+    assert session.exec(select(WeeklyTarget).where(WeeklyTarget.topic_id == topic.id)).all() == []
+    assert session.exec(select(Task).where(Task.topic_id == topic.id)).all() == []
+    assert session.exec(select(Source).where(Source.topic_id == topic.id)).all() == []
+    assert session.exec(select(AtomicFact).where(AtomicFact.topic_id == topic.id)).all() == []
+    assert session.exec(select(Question).where(Question.topic_id == topic.id)).all() == []
+    assert session.exec(select(CardState).where(CardState.question_id == question.id)).all() == []
+    assert session.exec(select(Review).where(Review.question_id == question.id)).all() == []
 
 
 def test_startup_deadline_settings_round_trip(client, auth_headers):
@@ -336,9 +396,10 @@ def test_morning_study_switch_endpoint_returns_updated_plan(client, auth_headers
 
     assert generated.status_code == 200
     assert response.status_code == 200
+    original_topic = generated.json()["quiz"]["command_items"][0]["morning_study"]["topic"]
     items = response.json()["plan"]["quiz"]["command_items"]
     assert items[0]["kind"] == "morning-study"
-    assert items[0]["morning_study"]["topic"] != "DDIA"
+    assert items[0]["morning_study"]["topic"] != original_topic
     assert [item["kind"] for item in items].count("morning-study") == 1
 
 

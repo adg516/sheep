@@ -1108,6 +1108,12 @@ main {
   align-items: end;
 }
 
+.focus-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
 .target-meta {
   display: flex;
   align-items: center;
