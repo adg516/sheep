@@ -141,7 +141,7 @@ type FocusArea = {
   topic_id: number;
   name: string;
   category: string;
-  group: 'focus' | 'exploration';
+  group: 'core' | 'exploration';
   priority: number;
   self_rated_weakness: number;
   quiz_weakness?: number | null;
@@ -228,7 +228,7 @@ const backfillActivityTypes = [
   'Other',
 ];
 const focusGroups = [
-  { key: 'focus', title: 'Focus' },
+  { key: 'core', title: 'Focus' },
   { key: 'exploration', title: 'Exploration' },
 ] as const;
 const categoryOrder = [
@@ -705,7 +705,7 @@ function App() {
   const [newTopicName, setNewTopicName] = useState('');
   const [newTopicCategory, setNewTopicCategory] = useState('professional');
   const [newTopicPriority, setNewTopicPriority] = useState(3);
-  const [newFocusGroup, setNewFocusGroup] = useState<FocusArea['group']>('focus');
+  const [newFocusGroup, setNewFocusGroup] = useState<FocusArea['group']>('core');
   const [newFocusWeakness, setNewFocusWeakness] = useState(3);
   const [targetTopicId, setTargetTopicId] = useState<number | ''>('');
   const [targetType, setTargetType] = useState('blocks');
@@ -1849,7 +1849,7 @@ function App() {
         },
       });
       setNewTopicName('');
-      setNewFocusGroup('focus');
+      setNewFocusGroup('core');
       setNewFocusWeakness(3);
       setTargetTopicId(topic.id);
       await loadData();

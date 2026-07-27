@@ -293,7 +293,7 @@ def test_focus_areas_expose_priority_and_self_rated_weakness(client, auth_header
     assert patched.json()["priority"] == 5
     assert patched.json()["self_rated_weakness"] == 4
     row = next(item for item in listed.json() if item["topic_id"] == topic.id)
-    assert row["group"] == "focus"
+    assert row["group"] == "core"
     assert row["combined_weakness"] >= 4
 
 

@@ -23,18 +23,18 @@ from app.models import (
 FOCUS_AREA_SETTINGS_KEY = "focus_area_settings"
 STARTUP_DEADLINE_SETTING_KEY = "startup_deadline"
 
-FOCUS_GROUPS = ("focus", "exploration")
-LEGACY_FOCUS_GROUPS = {"core": "focus", "secondary": "focus"}
+FOCUS_GROUPS = ("core", "exploration")
+LEGACY_FOCUS_GROUPS = {"focus": "core", "secondary": "core"}
 
 DEFAULT_FOCUS_AREAS = [
-    {"name": "DDIA", "group": "focus", "category": TopicCategory.professional, "priority": 5, "weakness": 3},
-    {"name": "LeetCode", "group": "focus", "category": TopicCategory.professional, "priority": 5, "weakness": 3},
-    {"name": "Chinese", "group": "focus", "category": TopicCategory.language, "priority": 4, "weakness": 3},
-    {"name": "ML / LLMs", "group": "focus", "category": TopicCategory.professional, "priority": 4, "weakness": 4},
-    {"name": "Hindi", "group": "focus", "category": TopicCategory.language, "priority": 2, "weakness": 4},
-    {"name": "Spanish", "group": "focus", "category": TopicCategory.language, "priority": 2, "weakness": 4},
-    {"name": "Meditation study", "group": "focus", "category": TopicCategory.language, "priority": 3, "weakness": 3},
-    {"name": "Useful/boring reading", "group": "focus", "category": TopicCategory.creative, "priority": 2, "weakness": 3},
+    {"name": "DDIA", "group": "core", "category": TopicCategory.professional, "priority": 5, "weakness": 3},
+    {"name": "LeetCode", "group": "core", "category": TopicCategory.professional, "priority": 5, "weakness": 3},
+    {"name": "Chinese", "group": "core", "category": TopicCategory.language, "priority": 4, "weakness": 3},
+    {"name": "ML / LLMs", "group": "core", "category": TopicCategory.professional, "priority": 4, "weakness": 4},
+    {"name": "Hindi", "group": "core", "category": TopicCategory.language, "priority": 2, "weakness": 4},
+    {"name": "Spanish", "group": "core", "category": TopicCategory.language, "priority": 2, "weakness": 4},
+    {"name": "Meditation study", "group": "core", "category": TopicCategory.language, "priority": 3, "weakness": 3},
+    {"name": "Useful/boring reading", "group": "core", "category": TopicCategory.creative, "priority": 2, "weakness": 3},
     {
         "name": "Computational psychiatry / health-tech",
         "group": "exploration",
@@ -48,10 +48,10 @@ DEFAULT_FOCUS_AREAS = [
 ]
 
 FOCUS_ALIASES = {
-    "meditation": {"group": "focus", "weakness": 3},
+    "meditation": {"group": "core", "weakness": 3},
     "fun reading": {"group": "exploration", "weakness": 2},
     "bidet reviews": {"group": "exploration", "weakness": 2},
-    "startup": {"group": "focus", "weakness": 3},
+    "startup": {"group": "core", "weakness": 3},
 }
 
 
@@ -66,7 +66,7 @@ def clamp_points(value: Any, default: int = 3) -> int:
         return default
 
 
-def normalize_focus_group(value: Any, default: str = "focus") -> str:
+def normalize_focus_group(value: Any, default: str = "core") -> str:
     group = str(value or default).lower()
     group = LEGACY_FOCUS_GROUPS.get(group, group)
     return group if group in FOCUS_GROUPS else default
@@ -93,7 +93,7 @@ def default_focus_metadata(topic: Topic) -> dict:
         alias = FOCUS_ALIASES[name_key]
         return {"group": alias["group"], "self_rated_weakness": alias["weakness"]}
     category = topic.category.value if hasattr(topic.category, "value") else str(topic.category)
-    group = "focus" if category in {"professional", "language", "health"} else "exploration"
+    group = "core" if category in {"professional", "language", "health"} else "exploration"
     return {"group": group, "self_rated_weakness": 3}
 
 
